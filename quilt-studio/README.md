@@ -1,0 +1,98 @@
+# Threadline Studio
+
+Modern pattern-layout and real-time sewing software for computer-guided
+longarm quilting machines. It is a fresh take on what tools like Gammill's
+Creative Studio do, built to be faster, clearer and friendlier on a touch
+screen next to the machine.
+
+> **Machine connection.** Gammill does not publish the protocol between Creative
+> Studio and the Statler / Ascend controller, so this app cannot drive a
+> Statler head on its own. It talks to machines through drivers: a built-in
+> **virtual longarm**, **USB G-code** controllers (GRBL), and an open
+> **network bridge** protocol ([docs/MACHINE_PROTOCOL.md](docs/MACHINE_PROTOCOL.md)).
+> Connecting to an Ascend means writing a bridge with Gammill's protocol or
+> SDK. Everything on the app side (live position, progress, pause/resume,
+> jog, sew-from-here, alignment, teach) is ready and tested against the mock
+> bridge.
+
+## Run it
+
+```bash
+npm install
+npm run dev            # http://localhost:5173
+npm test               # unit tests (geometry, layout, planner, importers, machine)
+npm run build          # static site in dist/
+npm run build:single   # one self-contained HTML file in dist-single/ (copy to the machine tablet)
+npm run bridge         # mock machine bridge on ws://localhost:8787
+```
+
+Works in any modern browser; USB serial needs Chrome or Edge. Your work is
+autosaved in the browser, and projects can be saved and opened as files.
+
+## What it does
+
+**Design**
+- Edge-to-edge (pantograph) rows: repeat width and row height, nesting
+  (interlocked rows), stagger, mirror or flip alternate rows, serpentine
+  sewing order, sew past the edges, whole-repeats and fill-length buttons.
+- Block-by-block: grid, sashing, inset from seams, keep proportions, turn
+  every other block, centre or fill buttons.
+- Borders: pinwheel-mitred bands with whole repeats on every side.
+- Placed motifs: size, rotate, mirror, drag into place, and **knock out**
+  the background so rows stop around the motif, optionally **echoing around
+  it** instead of tying off.
+- Freehand drawing and stitch-in-the-ditch lines.
+- Custom sewing boundary (draw it, or trace it with the needle) for
+  odd-shaped quilts or quilting one area.
+- 23 built-in patterns, plus import of **SVG, DXF and PLT/HPGL** files.
+- Unlimited undo/redo, layers with sewing order, light and dark themes.
+
+**Plan**
+- Splits the quilt into **passes** that fit the throat, keeping rows whole
+  and telling you exactly how far to advance the quilt each time.
+- Joins clipped row pieces along the overhang, sews across tiny gaps, and
+  optimizes order to cut down tie-offs and jumps.
+- Live estimates: sewing time, thread, bobbins, stitches, tie-offs, with
+  warnings when a pass is wider than the carriage travel.
+- Printable job sheet, full-size SVG stitch plan, G-code export.
+
+**Sew (real time)**
+- Big touch-friendly Sew / Pause / Stop, speed override.
+- Live needle position on screen, with the sewn line drawn exactly as it
+  sews; per-pass and whole-quilt progress with time left.
+- Bobbin tracking that can pause the machine when the bobbin should be empty.
+- **Sew from here**: click any point to restart after a thread break.
+- Jog pad and arrow keys, needle up/down, go to start.
+- **Two-point alignment** after each advance, which also corrects a
+  crooked quilt (rotation).
+- Use the head as a stylus: capture ditch lines and boundaries point by
+  point, or **teach** a freehand design by moving the head.
+- Progress is remembered, so you can pick up where you left off.
+
+## Keyboard
+
+| Key | Action |
+| --- | --- |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
+| Ctrl+S | Save project |
+| Ctrl+D | Duplicate layer |
+| Delete | Delete layer (or last point while placing points) |
+| V / H / P / D / B | Select, pan, draw, ditch, boundary tools |
+| Enter / Esc | Finish / cancel placing points |
+| F | Fit quilt to screen |
+| Arrows | Nudge layer (design), jog head (sew); Shift for bigger steps |
+| Space | Sew / pause (sew mode); hold to pan (design mode) |
+
+## Code map
+
+```
+src/core/geometry.ts   transforms, clipping, simplification, alignment maths
+src/core/patterns.ts   built-in pattern library
+src/core/layout.ts     edge-to-edge, blocks, borders, motifs, knockouts
+src/core/planner.ts    passes, ordering, estimates, machine jobs
+src/core/importers.ts  SVG / DXF / HPGL
+src/machine/           driver interface, simulator, USB G-code, network bridge
+src/app.ts             application state, undo, sewing session
+src/ui/                canvas renderer and panels
+bridge/mock-bridge.mjs reference bridge implementation
+```
