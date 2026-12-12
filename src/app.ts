@@ -1,0 +1,703 @@
+// Application state and behaviour, independent of how it is drawn.
+
+import {
+  Mat,
+  Polyline,
+  Vec,
+  apply,
+  compose,
+  dist,
+  invert,
+  nearestOnPaths,
+  rigidFromTwoPoints,
+  simplify,
+  translate,
+} from './core/geometry';
+import { LayoutCache, PatternLookup, makeLookup } from './core/layout';
+import { BUILT_IN_PATTERNS, Pattern } from './core/patterns';
+import { DEFAULT_SETTINGS, MachineJob, MachineSettings, Plan, buildJob, makePlan } from './core/planner';
+import { Element, ElementType, Project, defaultElement, newProject, uid } from './core/project';
+import { Emitter, MachineDriver, MachineStatus, Move, jobMoves } from './machine/driver';
+import { BridgeDriver } from './machine/bridge';
+import { SerialGcodeDriver } from './machine/serial-gcode';
+import { SimulatorDriver } from './machine/simulator';
+
+export type Mode = 'design' | 'sew';
+export type Tool = 'select' | 'pan' | 'draw' | 'ditch' | 'boundary' | 'sewFrom' | 'alignPick';
+export type DriverKind = 'simulator' | 'serial' | 'bridge';
+
+export interface Settings extends MachineSettings {
+  driver: DriverKind;
+  bridgeUrl: string;
+  baudRate: number;
+  invertY: boolean;
+  reportsInches: boolean;
+  simTimeScale: number;
+  /** Where the quilt's left edge sits in machine X. */
+  quiltOffsetX: number;
+  /** Where the top of each sewing field sits in machine Y. */
+  fieldOffsetY: number;
+  threadColor: string;
+  pauseOnBobbinEmpty: boolean;
+  theme: 'dark' | 'light';
+}
+
+export const DEFAULT_APP_SETTINGS: Settings = {
+  ...DEFAULT_SETTINGS,
+  driver: 'simulator',
+  bridgeUrl: 'ws://localhost:8787',
+  baudRate: 115200,
+  invertY: false,
+  reportsInches: false,
+  simTimeScale: 4,
+  quiltOffsetX: 0,
+  fieldOffsetY: 0,
+  threadColor: '#d1495b',
+  pauseOnBobbinEmpty: true,
+  theme: 'dark',
+};
+
+export interface View {
+  scale: number; // pixels per inch
+  ox: number;
+  oy: number;
+}
+
+export interface AlignStep {
+  quilt: Vec | null;
+  machine: Vec | null;
+}
+
+type AppEvents = {
+  project: { source?: string };
+  selection: null;
+  view: null;
+  plan: null;
+  machine: MachineStatus;
+  sew: null;
+  tool: null;
+  settings: null;
+  toast: { text: string; kind?: 'info' | 'ok' | 'warn' | 'error' };
+  redraw: null;
+};
+
+const PROJECT_KEY = 'threadline.project';
+const SETTINGS_KEY = 'threadline.settings';
+
+export class App extends Emitter<AppEvents> {
+  project: Project;
+  settings: Settings;
+  mode: Mode = 'design';
+  tool: Tool = 'select';
+  selectedId: string | null = null;
+  view: View = { scale: 8, ox: 40, oy: 40 };
+
+  lookup: PatternLookup;
+  private layout = new LayoutCache();
+  paths = new Map<string, Polyline[]>();
+  plan!: Plan;
+
+  // undo
+  private undoStack: string[] = [];
+  private redoStack: string[] = [];
+
+  // tool scratch
+  draft: Polyline = []; // points being placed by ditch / boundary / draw tools
+
+  // machine
+  driver: MachineDriver | null = null;
+  machine: MachineStatus = { state: 'disconnected', pos: { x: 0, y: 0 }, needleDown: false, stitching: false };
+  log: string[] = [];
+
+  // sewing session
+  currentPass = 0;
+  alignments = new Map<number, Mat>();
+  activeJob: MachineJob | null = null;
+  jobStitched = 0;
+  trails = new Map<number, Polyline[]>();
+  startAt: { path: number; segment: number; t: number; point: Vec } | null = null;
+  bobbinUsed = 0; // inches of thread since last bobbin change
+  private lastStitched = 0;
+  teaching: Polyline | null = null;
+  align: { a: AlignStep; b: AlignStep; picking: 'a' | 'b' | null } = { a: { quilt: null, machine: null }, b: { quilt: null, machine: null }, picking: null };
+
+  constructor() {
+    super();
+    this.project = this.loadProject();
+    this.settings = { ...DEFAULT_APP_SETTINGS, ...this.loadJSON(SETTINGS_KEY) };
+    this.lookup = makeLookup(this.project.customPatterns);
+    this.recompute();
+    this.currentPass = this.firstOpenPass();
+  }
+
+  // ---------------------------------------------------------------- storage
+  private loadJSON(key: string) {
+    try {
+      return JSON.parse(localStorage.getItem(key) ?? 'null') ?? {};
+    } catch {
+      return {};
+    }
+  }
+  private loadProject(): Project {
+    const p = this.loadJSON(PROJECT_KEY) as Project;
+    if (p && p.version === 1 && Array.isArray(p.elements)) {
+      p.progress ??= { completedPasses: [] };
+      p.customPatterns ??= [];
+      return p;
+    }
+    return newProject();
+  }
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private persist() {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      try {
+        localStorage.setItem(PROJECT_KEY, JSON.stringify(this.project));
+      } catch {
+        this.toast('Could not autosave (storage full?)', 'warn');
+      }
+    }, 400);
+  }
+  saveSettings(patch: Partial<Settings>) {
+    this.settings = { ...this.settings, ...patch };
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings));
+    if (this.driver instanceof SimulatorDriver)
+      this.driver.opts = { stitchSpeed: this.settings.stitchSpeed, travelSpeed: this.settings.travelSpeed, timeScale: this.settings.simTimeScale };
+    this.recompute();
+    this.emit('settings', null);
+    this.emit('redraw', null);
+  }
+
+  toast(text: string, kind: 'info' | 'ok' | 'warn' | 'error' = 'info') {
+    this.emit('toast', { text, kind });
+  }
+
+  // ---------------------------------------------------------------- project edits
+  /** Record an undo point; call before a discrete change. */
+  checkpoint() {
+    this.undoStack.push(JSON.stringify(this.project));
+    if (this.undoStack.length > 150) this.undoStack.shift();
+    this.redoStack = [];
+  }
+  undo() {
+    const s = this.undoStack.pop();
+    if (!s) return;
+    this.redoStack.push(JSON.stringify(this.project));
+    this.replaceProject(JSON.parse(s), false);
+  }
+  redo() {
+    const s = this.redoStack.pop();
+    if (!s) return;
+    this.undoStack.push(JSON.stringify(this.project));
+    this.replaceProject(JSON.parse(s), false);
+  }
+  get canUndo() {
+    return this.undoStack.length > 0;
+  }
+  get canRedo() {
+    return this.redoStack.length > 0;
+  }
+
+  replaceProject(p: Project, resetHistory = true) {
+    this.project = p;
+    if (resetHistory) {
+      this.undoStack = [];
+      this.redoStack = [];
+      this.trails.clear();
+      this.alignments.clear();
+      this.startAt = null;
+    }
+    this.lookup = makeLookup(p.customPatterns);
+    if (this.selectedId && !p.elements.some((e) => e.id === this.selectedId)) this.selectedId = null;
+    this.changed();
+    this.currentPass = Math.min(this.currentPass, Math.max(0, this.plan.passes.length - 1));
+    this.emit('selection', null);
+  }
+
+  /** Call after mutating this.project. */
+  changed(source?: string) {
+    this.recompute();
+    this.persist();
+    this.emit('project', { source });
+    this.emit('redraw', null);
+  }
+
+  recompute() {
+    this.paths.clear();
+    for (const el of this.project.elements) this.paths.set(el.id, el.visible ? this.layout.get(el, this.project, this.lookup) : []);
+    const all = this.project.elements.flatMap((e) => this.paths.get(e.id) ?? []);
+    this.plan = makePlan(all, this.settings);
+    if (this.currentPass >= this.plan.passes.length) this.currentPass = Math.max(0, this.plan.passes.length - 1);
+    this.emit('plan', null);
+  }
+
+  get selected(): Element | undefined {
+    return this.project.elements.find((e) => e.id === this.selectedId);
+  }
+
+  select(id: string | null) {
+    this.selectedId = id;
+    this.emit('selection', null);
+    this.emit('redraw', null);
+  }
+
+  addElement(type: ElementType, patch?: (e: Element) => void) {
+    this.checkpoint();
+    const el = defaultElement(type, this.project.quilt);
+    patch?.(el);
+    this.project.elements.push(el);
+    this.selectedId = el.id;
+    this.changed();
+    this.emit('selection', null);
+    return el;
+  }
+
+  removeElement(id: string) {
+    this.checkpoint();
+    this.project.elements = this.project.elements.filter((e) => e.id !== id);
+    if (this.selectedId === id) this.selectedId = null;
+    this.changed();
+    this.emit('selection', null);
+  }
+
+  duplicateElement(id: string) {
+    const el = this.project.elements.find((e) => e.id === id);
+    if (!el) return;
+    this.checkpoint();
+    const copy = JSON.parse(JSON.stringify(el)) as Element;
+    copy.id = uid();
+    copy.name = el.name + ' copy';
+    if (copy.type === 'motif') {
+      copy.params.x += 2;
+      copy.params.y += 2;
+    }
+    this.project.elements.splice(this.project.elements.indexOf(el) + 1, 0, copy);
+    this.selectedId = copy.id;
+    this.changed();
+    this.emit('selection', null);
+  }
+
+  moveElement(id: string, dir: -1 | 1) {
+    const els = this.project.elements;
+    const i = els.findIndex((e) => e.id === id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= els.length) return;
+    this.checkpoint();
+    [els[i], els[j]] = [els[j], els[i]];
+    this.changed();
+  }
+
+  /** Translate an element by (dx, dy) inches — used by canvas dragging. */
+  nudgeElement(el: Element, dx: number, dy: number) {
+    switch (el.type) {
+      case 'e2e':
+        el.params.startX += dx;
+        el.params.startY += dy;
+        break;
+      case 'block':
+        el.params.originX += dx;
+        el.params.originY += dy;
+        break;
+      case 'motif':
+        el.params.x += dx;
+        el.params.y += dy;
+        break;
+      case 'freehand':
+        el.params.paths = el.params.paths.map((l) => l.map((p) => ({ x: p.x + dx, y: p.y + dy })));
+        break;
+      case 'border':
+        el.params.inset = Math.max(0, el.params.inset + (Math.abs(dx) > Math.abs(dy) ? dx : dy));
+        break;
+    }
+  }
+
+  addCustomPattern(p: Pattern) {
+    this.checkpoint();
+    this.project.customPatterns.push(p);
+    this.lookup = makeLookup(this.project.customPatterns);
+    this.changed();
+  }
+
+  removeCustomPattern(id: string) {
+    this.checkpoint();
+    this.project.customPatterns = this.project.customPatterns.filter((p) => p.id !== id);
+    this.lookup = makeLookup(this.project.customPatterns);
+    this.changed();
+  }
+
+  get allPatterns(): Pattern[] {
+    return [...BUILT_IN_PATTERNS, ...this.project.customPatterns];
+  }
+
+  hitElement(p: Vec, tolerance: number): Element | null {
+    let best: Element | null = null;
+    let bestD = tolerance;
+    for (const el of this.project.elements) {
+      if (!el.visible) continue;
+      const hit = nearestOnPaths(this.paths.get(el.id) ?? [], p);
+      if (hit && hit.distance < bestD) {
+        bestD = hit.distance;
+        best = el;
+      }
+    }
+    return best;
+  }
+
+  setTool(t: Tool) {
+    if (this.tool === t) return;
+    this.tool = t;
+    this.draft = [];
+    this.emit('tool', null);
+    this.emit('redraw', null);
+  }
+
+  /** Finish the point-placing tools. */
+  commitDraft() {
+    const pts = this.draft;
+    if (this.tool === 'ditch' && pts.length >= 2) {
+      this.addElement('freehand', (e) => {
+        if (e.type !== 'freehand') return;
+        e.name = 'Stitch in the ditch';
+        e.params = { paths: [pts.slice()], origin: 'ditch' };
+      });
+      this.toast('Ditch line added', 'ok');
+    } else if (this.tool === 'boundary' && pts.length >= 3) {
+      this.checkpoint();
+      this.project.quilt.boundary = pts.slice();
+      this.changed();
+      this.toast('Custom sewing boundary set — patterns are now clipped to it', 'ok');
+    } else if (this.tool === 'draw' && pts.length >= 2) {
+      this.addElement('freehand', (e) => {
+        if (e.type !== 'freehand') return;
+        e.params = { paths: [simplify(pts, 0.02)], origin: 'drawn' };
+      });
+    }
+    this.draft = [];
+    if (this.tool !== 'draw') this.setTool('select');
+    this.emit('redraw', null);
+  }
+
+  // ---------------------------------------------------------------- view
+  fitView(w: number, h: number) {
+    const q = this.project.quilt;
+    const pad = 48;
+    const s = Math.min((w - pad * 2) / q.width, (h - pad * 2) / q.height);
+    this.view = { scale: s, ox: (w - q.width * s) / 2, oy: (h - q.height * s) / 2 };
+    this.emit('view', null);
+    this.emit('redraw', null);
+  }
+  toScreen(p: Vec): Vec {
+    return { x: p.x * this.view.scale + this.view.ox, y: p.y * this.view.scale + this.view.oy };
+  }
+  toQuilt(p: Vec): Vec {
+    return { x: (p.x - this.view.ox) / this.view.scale, y: (p.y - this.view.oy) / this.view.scale };
+  }
+
+  // ---------------------------------------------------------------- machine
+  /** Quilt → machine transform for a pass, including any alignment correction. */
+  machineMat(passIndex = this.currentPass): Mat {
+    const pass = this.plan.passes[passIndex];
+    const top = pass ? pass.bandTop : 0;
+    return (
+      this.alignments.get(passIndex) ??
+      compose(translate(0, -top), translate(this.settings.quiltOffsetX, this.settings.fieldOffsetY))
+    );
+  }
+  machineToQuilt(p: Vec, passIndex = this.currentPass): Vec {
+    return apply(invert(this.machineMat(passIndex)), p);
+  }
+  get headQuilt(): Vec {
+    return this.machineToQuilt(this.machine.pos);
+  }
+  get connected() {
+    return this.machine.state !== 'disconnected' && this.machine.state !== 'connecting';
+  }
+
+  async connect() {
+    await this.disconnect();
+    const s = this.settings;
+    let d: MachineDriver;
+    if (s.driver === 'serial')
+      d = new SerialGcodeDriver({ baudRate: s.baudRate, stitchSpeed: s.stitchSpeed, travelSpeed: s.travelSpeed, invertY: s.invertY, reportsInches: s.reportsInches });
+    else if (s.driver === 'bridge') d = new BridgeDriver(s.bridgeUrl);
+    else d = new SimulatorDriver({ stitchSpeed: s.stitchSpeed, travelSpeed: s.travelSpeed, timeScale: s.simTimeScale });
+    this.driver = d;
+    d.on('status', (st) => this.onStatus(st));
+    d.on('progress', (p) => this.onProgress(p.jobId, p.stitched));
+    d.on('done', (e) => this.onDone(e.jobId, e.completed));
+    d.on('log', (m) => {
+      this.log.push(m);
+      if (this.log.length > 200) this.log.shift();
+    });
+    try {
+      await d.connect();
+      this.toast(`Connected: ${d.label}`, 'ok');
+    } catch (e) {
+      this.toast((e as Error).message || 'Could not connect', 'error');
+      this.driver = null;
+      this.onStatus({ ...this.machine, state: 'disconnected' });
+    }
+  }
+
+  async disconnect() {
+    if (!this.driver) return;
+    const d = this.driver;
+    this.driver = null;
+    await d.disconnect();
+    this.onStatus({ ...this.machine, state: 'disconnected' });
+  }
+
+  private onStatus(st: MachineStatus) {
+    this.machine = st;
+    // teach mode: record every hand/jog movement
+    if (this.teaching && st.state !== 'running') {
+      const q = this.headQuilt;
+      const last = this.teaching[this.teaching.length - 1];
+      if (!last || dist(last, q) > 0.03) this.teaching.push(q);
+    }
+    this.emit('machine', st);
+    this.emit('redraw', null);
+  }
+
+  private onProgress(jobId: string, stitched: number) {
+    if (!this.activeJob || this.activeJob.id !== jobId) return;
+    const delta = Math.max(0, stitched - this.lastStitched);
+    this.lastStitched = stitched;
+    this.jobStitched = stitched;
+    this.advanceTrail(stitched);
+    this.bobbinUsed += delta * this.settings.threadFactor;
+    if (this.settings.pauseOnBobbinEmpty && this.bobbinRemaining <= 0 && this.machine.state === 'running') {
+      this.driver?.pause();
+      this.toast('Bobbin estimate reached — check the bobbin, then press “Bobbin changed” and resume.', 'warn');
+    }
+    this.emit('sew', null);
+  }
+
+  /**
+   * Extend the drawn "already sewn" line up to `stitched` inches along the
+   * job. Uses the job geometry rather than sampled positions, so curves stay
+   * smooth however fast the machine runs or however rarely it reports.
+   */
+  private advanceTrail(stitched: number) {
+    const t = this.trailState;
+    if (!t || !this.activeJob) return;
+    const lines = this.trails.get(this.activeJob.passIndex)!;
+    const toQ = invert(this.machineMat(this.activeJob.passIndex));
+    const last = () => lines[lines.length - 1];
+    if (t.partial) {
+      last()?.pop();
+      t.partial = false;
+    }
+    while (t.i < t.moves.length) {
+      const m = t.moves[t.i];
+      if (!m.stitch) {
+        t.i++;
+        t.penDown = false;
+        continue;
+      }
+      const len = Math.hypot(m.to.x - m.from.x, m.to.y - m.from.y);
+      if (!t.penDown) {
+        lines.push([apply(toQ, m.from)]);
+        t.penDown = true;
+      }
+      if (t.done + len <= stitched + 1e-9) {
+        last().push(apply(toQ, m.to));
+        t.done += len;
+        t.i++;
+      } else {
+        const k = len ? (stitched - t.done) / len : 0;
+        last().push(apply(toQ, { x: m.from.x + (m.to.x - m.from.x) * k, y: m.from.y + (m.to.y - m.from.y) * k }));
+        t.partial = true;
+        break;
+      }
+    }
+  }
+  private trailState: { moves: Move[]; i: number; done: number; partial: boolean; penDown: boolean } | null = null;
+
+  private onDone(jobId: string, completed: boolean) {
+    if (!this.activeJob || this.activeJob.id !== jobId) return;
+    const passIndex = this.activeJob.passIndex;
+    this.activeJob = null;
+    this.startAt = null;
+    if (completed) {
+      const done = new Set(this.project.progress.completedPasses);
+      done.add(passIndex);
+      this.project.progress.completedPasses = [...done].sort((a, b) => a - b);
+      this.persist();
+      const next = this.plan.passes[passIndex + 1];
+      if (next) {
+        this.currentPass = passIndex + 1;
+        this.toast(`Pass ${passIndex + 1} finished. Advance the quilt ${next.advanceBefore.toFixed(2)}″, align, then start pass ${passIndex + 2}.`, 'ok');
+      } else this.toast('Quilt finished! 🎉', 'ok');
+    }
+    this.emit('sew', null);
+    this.emit('redraw', null);
+  }
+
+  get bobbinCapacityInches() {
+    return this.settings.bobbinYards * 36;
+  }
+  get bobbinRemaining() {
+    return this.bobbinCapacityInches - this.bobbinUsed;
+  }
+  bobbinChanged() {
+    this.bobbinUsed = 0;
+    this.toast('Bobbin reset to full', 'ok');
+    this.emit('sew', null);
+  }
+
+  firstOpenPass() {
+    const done = new Set(this.project.progress.completedPasses);
+    const i = this.plan.passes.findIndex((p) => !done.has(p.index));
+    return i < 0 ? 0 : i;
+  }
+
+  async startPass() {
+    const pass = this.plan.passes[this.currentPass];
+    if (!this.driver || !this.connected) return this.toast('Connect to the machine first', 'warn');
+    if (!pass) return this.toast('Nothing to sew — add a pattern first', 'warn');
+    if (this.machine.state === 'paused') return this.driver.resume();
+    if (this.machine.state !== 'idle') return this.toast('Machine is busy', 'warn');
+    const job = buildJob(pass, this.settings, this.machineMat(), this.startAt ?? undefined);
+    if (!job.ops.length) return this.toast('This pass has nothing left to sew', 'warn');
+    this.activeJob = job;
+    this.jobStitched = 0;
+    this.lastStitched = 0;
+    if (!this.startAt || !this.trails.has(pass.index)) this.trails.set(pass.index, []);
+    this.trailState = { moves: jobMoves(job, this.machine.pos), i: 0, done: 0, partial: false, penDown: false };
+    await this.driver.run(job);
+    this.emit('sew', null);
+  }
+  pause() {
+    this.driver?.pause();
+  }
+  resume() {
+    this.driver?.resume();
+  }
+  stop() {
+    this.driver?.stop();
+  }
+
+  setPass(i: number) {
+    if (this.activeJob) return this.toast('Stop sewing before changing passes', 'warn');
+    this.currentPass = Math.max(0, Math.min(this.plan.passes.length - 1, i));
+    this.startAt = null;
+    this.emit('sew', null);
+    this.emit('redraw', null);
+  }
+
+  markPassDone(i: number, done: boolean) {
+    const set = new Set(this.project.progress.completedPasses);
+    if (done) set.add(i);
+    else set.delete(i);
+    this.project.progress.completedPasses = [...set].sort((a, b) => a - b);
+    this.persist();
+    this.emit('sew', null);
+    this.emit('redraw', null);
+  }
+
+  resetProgress() {
+    this.project.progress.completedPasses = [];
+    this.trails.clear();
+    this.currentPass = 0;
+    this.persist();
+    this.emit('sew', null);
+    this.emit('redraw', null);
+  }
+
+  /** Choose where to (re)start sewing within the current pass. */
+  pickStart(q: Vec) {
+    const pass = this.plan.passes[this.currentPass];
+    if (!pass) return;
+    const hit = nearestOnPaths(pass.paths, q);
+    if (!hit) return;
+    this.startAt = { path: hit.path, segment: hit.segment, t: hit.t, point: hit.point };
+    this.toast('Sewing will start from the marked point', 'info');
+    this.emit('sew', null);
+    this.emit('redraw', null);
+  }
+
+  goToPassStart() {
+    const pass = this.plan.passes[this.currentPass];
+    if (!pass || !this.driver) return;
+    const p = this.startAt?.point ?? pass.paths[0]?.[0];
+    if (p) this.driver.moveTo(apply(this.machineMat(), p));
+  }
+
+  /** Point captured from the needle position, for ditch / boundary tools. */
+  captureNeedlePoint() {
+    if (!this.connected) return this.toast('Connect to the machine to capture the needle position', 'warn');
+    this.draft.push(this.headQuilt);
+    this.emit('redraw', null);
+  }
+
+  // teach (record head movement into a design)
+  startTeach() {
+    if (!this.connected) return this.toast('Connect to the machine first', 'warn');
+    this.teaching = [this.headQuilt];
+    this.toast('Recording — move the head by hand (or drag it / jog). Press Stop recording when done.', 'info');
+    this.emit('sew', null);
+  }
+  stopTeach() {
+    const pts = this.teaching;
+    this.teaching = null;
+    if (pts && pts.length >= 2) {
+      this.addElement('freehand', (e) => {
+        if (e.type !== 'freehand') return;
+        e.name = 'Taught design';
+        e.params = { paths: [simplify(pts, 0.015)], origin: 'taught' };
+      });
+      this.toast('Recorded path added as a design element', 'ok');
+    }
+    this.emit('sew', null);
+  }
+
+  // two-point alignment
+  beginAlignPick(which: 'a' | 'b') {
+    this.align.picking = which;
+    this.setTool('alignPick');
+    this.toast(`Click reference point ${which.toUpperCase()} on the screen (e.g. a block corner or the end of the last row)`, 'info');
+  }
+  setAlignQuiltPoint(q: Vec) {
+    const which = this.align.picking;
+    if (!which) return;
+    // snap to nearest stitch line point if close
+    const all = this.plan.passes.flatMap((p) => p.paths);
+    const hit = nearestOnPaths(all, q);
+    this.align[which].quilt = hit && hit.distance * this.view.scale < 12 ? hit.point : q;
+    this.align.picking = null;
+    this.setTool('select');
+    this.emit('sew', null);
+  }
+  captureAlignMachine(which: 'a' | 'b') {
+    if (!this.connected) return this.toast('Connect first', 'warn');
+    this.align[which].machine = { ...this.machine.pos };
+    this.emit('sew', null);
+  }
+  applyAlignment() {
+    const { a, b } = this.align;
+    if (!a.quilt || !a.machine) return this.toast('Set point A on screen and capture it with the needle', 'warn');
+    let m: Mat;
+    if (b.quilt && b.machine) m = rigidFromTwoPoints(a.quilt, b.quilt, a.machine, b.machine);
+    else m = compose(this.machineMat(), translate(a.machine.x - apply(this.machineMat(), a.quilt).x, a.machine.y - apply(this.machineMat(), a.quilt).y));
+    this.alignments.set(this.currentPass, m);
+    const rot = (Math.atan2(m[1], m[0]) * 180) / Math.PI;
+    this.toast(`Pass ${this.currentPass + 1} aligned${Math.abs(rot) > 0.01 ? ` (rotation ${rot.toFixed(2)}°)` : ''}`, 'ok');
+    this.align = { a: { quilt: null, machine: null }, b: { quilt: null, machine: null }, picking: null };
+    this.emit('sew', null);
+    this.emit('redraw', null);
+  }
+  clearAlignment() {
+    this.alignments.delete(this.currentPass);
+    this.emit('sew', null);
+    this.emit('redraw', null);
+  }
+
+  setMode(m: Mode) {
+    this.mode = m;
+    this.setTool('select');
+    if (m === 'sew') this.currentPass = this.firstOpenPass();
+    this.emit('sew', null);
+    this.emit('redraw', null);
+  }
+}

@@ -1,7 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="100" fill="#C8792A"/>
-  <ellipse cx="256" cy="210" rx="100" ry="115" fill="none" stroke="#FDFAF5" stroke-width="18"/>
-  <rect x="218" y="95" width="76" height="24" rx="8" fill="#FDFAF5"/>
-  <path d="M180 280 Q256 360 332 280" fill="none" stroke="#FDFAF5" stroke-width="16" stroke-linecap="round"/>
-  <text x="256" y="420" font-family="Georgia,serif" font-size="52" text-anchor="middle" fill="#FBF0E2" letter-spacing="4">MILK BATH</text>
-</svg>
