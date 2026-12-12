@@ -523,9 +523,11 @@ window.addEventListener('keyup', (e) => {
 // ------------------------------------------------------------------ files
 
 function newQuilt() {
-  if (!confirm('Start a new quilt? The current one stays in your autosave until you edit the new one — save it first if you want to keep it.')) return;
-  app.replaceProject(newProject());
+  // no blocking dialog: starting over is undoable like any other change
+  app.checkpoint();
+  app.replaceProject(newProject(), false);
   fit();
+  app.toast('Started a new quilt. Press Ctrl+Z to bring the previous one back.', 'info');
 }
 
 function saveProject() {
