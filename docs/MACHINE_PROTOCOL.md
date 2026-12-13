@@ -55,7 +55,9 @@ bridge in a day using `bridge/mock-bridge.mjs` as the starting point.
     { "kind": "tie", "at": { "x": 1, "y": 2 }, "dir": { "x": 1, "y": 0 },
       "stitches": 4, "length": 0.08 },                                   // tie-in / tie-off
     { "kind": "stitch", "points": [{ "x": 1, "y": 2 }, { "x": 1.2, "y": 2.1 }, …],
-      "source": { "path": 0, "fromSegment": 0 } }                        // stitch-regulated
+      "source": { "path": 0, "fromSegment": 0 } },                       // stitch-regulated
+    { "kind": "pause", "reason": "trim" }                                // stop, needle up, report "paused";
+                                                                         // carry on with the next op on "resume"
   ]
 }
 ```

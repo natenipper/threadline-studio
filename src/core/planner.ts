@@ -18,6 +18,8 @@ export interface MachineSettings {
   threadFactor: number; // thread used per inch of stitch line (accounts for take-up)
   advanceSeconds: number; // time allowed for a manual advance + realign
   optimizeOrder: boolean;
+  /** Stop after each tie-off so the thread tails can be trimmed, then move on to the next line by itself. */
+  trimPause: boolean;
 }
 
 export const DEFAULT_SETTINGS: MachineSettings = {
@@ -33,6 +35,7 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   threadFactor: 1.12,
   advanceSeconds: 90,
   optimizeOrder: true,
+  trimPause: true,
 };
 
 export interface Pass {
@@ -222,6 +225,7 @@ export function planFromBands(raw: Band[], s: MachineSettings): Plan {
     (stitchLength / s.stitchSpeed) * 60 +
     (travelLength / s.travelSpeed) * 60 +
     tieOffs * tieSeconds +
+    (s.trimPause ? Math.max(0, tieOffs / 2 - passes.length) * 12 : 0) + // stopping to trim between lines
     Math.max(0, passes.length - 1) * s.advanceSeconds;
   const yards = (stitchLength * s.threadFactor) / 36;
   return {
@@ -244,7 +248,9 @@ export function planFromBands(raw: Band[], s: MachineSettings): Plan {
 export type JobOp =
   | { kind: 'travel'; to: Vec }
   | { kind: 'tie'; at: Vec; dir: Vec; stitches: number; length: number }
-  | { kind: 'stitch'; points: Vec[]; source: { path: number; fromSegment: number }; spi?: number };
+  | { kind: 'stitch'; points: Vec[]; source: { path: number; fromSegment: number }; spi?: number }
+  /** Stop with the needle up until the quilter presses Continue (e.g. to trim the thread tails). */
+  | { kind: 'pause'; reason: 'trim' };
 
 export interface MachineJob {
   id: string;
@@ -304,7 +310,11 @@ export function buildJob(
     if (pos && gap <= s.joinDistance) {
       ops.push({ kind: 'stitch', points: [pos, m[0]], source: { path: pi, fromSegment } });
     } else {
-      if (pos) ops.push({ kind: 'tie', at: pos, dir: { x: 0, y: 0 }, stitches: s.tieOffStitches, length: s.tieOffLength });
+      if (pos) {
+        ops.push({ kind: 'tie', at: pos, dir: { x: 0, y: 0 }, stitches: s.tieOffStitches, length: s.tieOffLength });
+        // tied off: stop so the thread can be cut, then travel to the next line by itself
+        if (s.trimPause) ops.push({ kind: 'pause', reason: 'trim' });
+      }
       ops.push({ kind: 'travel', to: m[0] });
       ops.push({ kind: 'tie', at: m[0], dir: unitDir(m[0], m[1]), stitches: s.tieOffStitches, length: s.tieOffLength });
     }

@@ -540,3 +540,21 @@ function polylineLen(l: { x: number; y: number }[]) {
   for (let i = 1; i < l.length; i++) s += Math.hypot(l[i].x - l[i - 1].x, l[i].y - l[i - 1].y);
   return s;
 }
+
+
+describe('trim stops', () => {
+  const pass = { index: 0, bandTop: 0, bandBottom: 10, advanceBefore: 0, paths: [[{ x: 0, y: 0 }, { x: 5, y: 0 }], [{ x: 10, y: 0 }, { x: 15, y: 0 }], [{ x: 15.1, y: 0 }, { x: 20, y: 0 }]], baste: [], stitchLength: 0 } as never;
+  it('stops after each tie-off, before travelling to the next line (not for gaps it sews across)', () => {
+    const job = buildJob(pass, { ...DEFAULT_SETTINGS, trimPause: true }, [1, 0, 0, 1, 0, 0]);
+    const kinds = job.ops.map((o) => o.kind);
+    expect(kinds.filter((k) => k === 'pause').length).toBe(1);
+    const i = kinds.indexOf('pause');
+    expect(kinds[i - 1]).toBe('tie');
+    expect(kinds[i + 1]).toBe('travel');
+    expect(jobMoves(job, { x: 0, y: 0 }).filter((m) => m.pause).length).toBe(1);
+  });
+  it('can be turned off', () => {
+    const job = buildJob(pass, { ...DEFAULT_SETTINGS, trimPause: false }, [1, 0, 0, 1, 0, 0]);
+    expect(job.ops.some((o) => o.kind === 'pause')).toBe(false);
+  });
+});

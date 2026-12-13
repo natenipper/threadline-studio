@@ -28,7 +28,8 @@ function jobMoves(job, start) {
     at = to;
   };
   job.ops.forEach((op, i) => {
-    if (op.kind === 'travel') push(op.to, false, i);
+    if (op.kind === 'pause') moves.push({ from: at, to: at, stitch: false, opIndex: i, pause: op.reason });
+    else if (op.kind === 'travel') push(op.to, false, i);
     else if (op.kind === 'stitch') {
       if (Math.hypot(op.points[0].x - at.x, op.points[0].y - at.y) > 1e-6) push(op.points[0], false, i);
       for (const p of op.points.slice(1)) push(p, true, i);
@@ -87,6 +88,16 @@ class Head {
     let opIndex = 0;
     while (budget > 0 && this.i < this.moves.length) {
       const m = this.moves[this.i];
+      if (m.pause) {
+        // tied off: wait (needle up) until the client sends resume
+        this.i++;
+        this.done = 0;
+        this.state = 'paused';
+        this.stitching = false;
+        this.needleDown = false;
+        emit({ type: 'log', message: 'Paused: trim the thread' });
+        return;
+      }
       const v = ((m.stitch ? STITCH_IPM : TRAVEL_IPM) * this.speed) / 60;
       const len = Math.hypot(m.to.x - m.from.x, m.to.y - m.from.y);
       const left = len - this.done;

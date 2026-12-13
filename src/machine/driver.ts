@@ -94,6 +94,8 @@ export interface Move {
   to: Vec;
   stitch: boolean;
   opIndex: number;
+  /** Stop here (needle up) until resumed. */
+  pause?: 'trim';
 }
 
 /** Flatten a job into straight moves (tie-offs become tiny back-and-forth stitches). */
@@ -106,7 +108,8 @@ export function jobMoves(job: MachineJob, start: Vec): Move[] {
     at = to;
   };
   job.ops.forEach((op, i) => {
-    if (op.kind === 'travel') push(op.to, false, i);
+    if (op.kind === 'pause') moves.push({ from: at, to: at, stitch: false, opIndex: i, pause: op.reason });
+    else if (op.kind === 'travel') push(op.to, false, i);
     else if (op.kind === 'stitch') {
       if (Math.hypot(op.points[0].x - at.x, op.points[0].y - at.y) > 1e-6) push(op.points[0], false, i);
       for (const p of op.points.slice(1)) push(p, true, i);

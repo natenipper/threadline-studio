@@ -486,6 +486,7 @@ export function renderMachine(app: App, root: HTMLElement) {
       numField('Tie-off length', s.tieOffLength, (v) => set({ tieOffLength: v }), { min: 0, max: 0.5, step: 0.01, unit: 'in' }),
       numField('Sew across gaps under', s.joinDistance, (v) => set({ joinDistance: v }), { min: 0, max: 2, step: 0.05, unit: 'in', hint: 'Shorter gaps are stitched through instead of tying off and jumping' }),
       checkField('Optimize stitching order (fewer jumps)', s.optimizeOrder, (v) => set({ optimizeOrder: v })),
+      checkField('Stop to trim the thread after each tie-off', s.trimPause !== false, (v) => set({ trimPause: v }), 'The machine ties off, stops with the needle up, and moves to the next line by itself when you continue'),
     ),
     section(
       'Thread & bobbin',
@@ -868,7 +869,7 @@ export function renderSew(app: App, root: HTMLElement) {
           h(
             'span',
             null,
-            !canSew ? 'Listen-only' : paused ? 'Resume' : gate.length ? 'Mark corners first' : app.startAt ? 'Sew from mark' : `Sew ${rowWord} ${app.currentPass + 1}`,
+            !canSew ? 'Listen-only' : paused ? (app.trimWaiting ? 'Trimmed – continue' : 'Resume') : gate.length ? 'Mark corners first' : app.startAt ? 'Sew from mark' : `Sew ${rowWord} ${app.currentPass + 1}`,
           ),
         ),
     h('button', { class: 'big stop', onclick: () => app.stop(), disabled: !running && !paused }, icon('stop', 24), h('span', null, 'Stop')),

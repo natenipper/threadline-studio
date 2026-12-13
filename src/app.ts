@@ -606,7 +606,16 @@ export class App extends Emitter<AppEvents> {
   }
 
   private onStatus(st: MachineStatus) {
+    const was = this.machine.state;
     this.machine = st;
+    // the machine stopped by itself after a tie-off: time to trim the thread
+    if (was === 'running' && st.state === 'paused' && !this.userPaused && this.activeJob) {
+      this.trimWaiting = true;
+      beep('point');
+      this.toast('Trim the thread, then press Continue (or the handle button).', 'info');
+      this.emit('sew', null);
+    }
+    if (st.state === 'running') this.trimWaiting = false;
     if (this.basting && st.state === 'disconnected') this.basting = false;
     if (this.basting) {
       const line = this.basteTrail[this.basteTrail.length - 1];
@@ -804,7 +813,7 @@ export class App extends Emitter<AppEvents> {
     if (!this.driver || !this.connected) return this.toast('Connect to the machine first', 'warn');
     if (!pass) return this.toast('Nothing to sew — add a pattern first', 'warn');
     if (!this.driver.caps.sew) return this.toast('This connection is listen-only: it shows the needle but cannot sew', 'warn');
-    if (this.machine.state === 'paused') return this.driver.resume();
+    if (this.machine.state === 'paused') return this.resume();
     if (this.basting) return this.toast('Stop basting first', 'warn');
     if (this.machine.state !== 'idle') return this.toast('Machine is busy', 'warn');
     const pi = this.currentPass;
@@ -826,11 +835,18 @@ export class App extends Emitter<AppEvents> {
     this.emit('sew', null);
   }
   pause() {
+    this.userPaused = true;
     this.driver?.pause();
   }
   resume() {
+    this.userPaused = false;
+    this.trimWaiting = false;
     this.driver?.resume();
   }
+  /** Paused by the quilter (not a trim stop). */
+  private userPaused = false;
+  /** Stopped after a tie-off, waiting for the thread to be trimmed. */
+  trimWaiting = false;
   stop() {
     this.driver?.stop();
   }
@@ -916,9 +932,8 @@ export class App extends Emitter<AppEvents> {
   /** The handle button was pressed: mark a point with whichever tool is waiting for one. */
   handleButton() {
     if (this.tool === 'rowCorners' || POINT_TOOLS.includes(this.tool)) return this.captureNeedlePoint();
-    if (this.align.a.quilt && !this.align.a.machine) return this.captureAlignMachine('a');
-    if (this.align.b.quilt && !this.align.b.machine) return this.captureAlignMachine('b');
-    this.toast('Handle button pressed. Choose “Mark row corners”, Custom area, Baste line, Boundary or Ditch line first, then press it at each point.', 'info');
+    if (this.trimWaiting && this.machine.state === 'paused') return this.resume();
+    this.toast('Handle button: start marking row corners (or a custom area, boundary or ditch line) first.', 'info');
   }
 
   learnHandle(on = true) {

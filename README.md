@@ -150,6 +150,9 @@ autosaved in the browser, and projects can be saved and opened as files.
   it counts the thread sewn; press "Ran out" when a full bobbin empties and it
   learns how much a full bobbin really holds. Optionally pauses when the
   estimate runs out.
+- Trim stops: after each tie-off the machine stops with the needle up; trim
+  the thread tails, press Continue (or the handle button) and it moves to the
+  next line and starts by itself. Can be turned off in Machine settings.
 - **Sew from here**: click any point to restart after a thread break.
 - Jog pad and arrow keys, needle up/down, go to start.
 - Use the head as a stylus: capture ditch lines and boundaries point by

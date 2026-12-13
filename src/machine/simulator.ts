@@ -143,6 +143,14 @@ export class SimulatorDriver extends MachineDriver {
     let opIndex = 0;
     while (budgetSec > 0 && this.moveIdx < this.moves.length) {
       const m = this.moves[this.moveIdx];
+      if (m.pause) {
+        // tied off: wait with the needle up for the thread to be trimmed
+        this.moveIdx++;
+        this.moveDone = 0;
+        this.setStatus({ pos, state: 'paused', stitching: false, needleDown: false, message: 'Trim the thread' });
+        this.emit('progress', { jobId: this.job.id, opIndex: m.opIndex, stitched: this.stitched });
+        return;
+      }
       const speed = ((m.stitch ? this.opts.stitchSpeed : this.opts.travelSpeed) * this.speedFactor) / 60;
       const len = Math.hypot(m.to.x - m.from.x, m.to.y - m.from.y);
       const left = len - this.moveDone;

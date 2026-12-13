@@ -25,6 +25,12 @@ export function jobToGcode(job: MachineJob, start: { x: number; y: number }, o: 
   let stitchOn = false;
   const moves: Move[] = jobMoves(job, start);
   for (const m of moves) {
+    if (m.pause) {
+      if (stitchOn) lines.push({ text: 'M5', opIndex: m.opIndex, stitchInches: 0 });
+      stitchOn = false;
+      lines.push({ text: 'M0 ; trim the thread, then resume', opIndex: m.opIndex, stitchInches: 0 });
+      continue;
+    }
     if (m.stitch !== stitchOn) {
       lines.push({ text: m.stitch ? 'M3' : 'M5', opIndex: m.opIndex, stitchInches: 0 });
       stitchOn = m.stitch;
