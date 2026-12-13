@@ -159,11 +159,24 @@ $clients = New-Object System.Collections.ArrayList
 $ctl = $null
 $lastErr = ''
 
-$ips = [Net.Dns]::GetHostAddresses([Net.Dns]::GetHostName()) | Where-Object { $_.AddressFamily -eq 'InterNetwork' -and $_.ToString() -notlike '192.168.0.*' }
+# This computer's own addresses on other networks (Wi-Fi etc.), for the laptop to connect to
+$ips = @()
+foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+  if ($nic.OperationalStatus -ne 'Up' -or $nic.NetworkInterfaceType -eq 'Loopback') { continue }
+  foreach ($u in $nic.GetIPProperties().UnicastAddresses) {
+    $a = $u.Address
+    if ($a.AddressFamily -eq 'InterNetwork' -and $a.ToString() -notlike '192.168.0.*' -and $a.ToString() -notlike '169.254.*') { $ips += "$a  ($($nic.Name))" }
+  }
+}
 Write-Host ''
 Write-Host 'Threadline Studio listen-only bridge' -ForegroundColor Cyan
 Write-Host "Reading the needle position from the Statler controller at $Controller (read-only)."
-foreach ($ip in $ips) { Write-Host "In Threadline Studio, connect to:  ws://$($ip):$Port" -ForegroundColor Green }
+Write-Host "The controller's address is $Controller - that is NOT the address to type on the laptop."
+if (-not $ips) { Write-Host 'Could not find this computer''s Wi-Fi address. Run ipconfig and use the Wi-Fi IPv4 Address.' -ForegroundColor Yellow }
+foreach ($ip in $ips) {
+  $addr, $nicName = $ip -split '  '
+  Write-Host "On the laptop, in Threadline Studio > Machine > Network bridge, type:  ws://$($addr):$Port   $nicName" -ForegroundColor Green
+}
 Write-Host 'Press Ctrl+C or close this window to stop.'
 Write-Host ''
 
