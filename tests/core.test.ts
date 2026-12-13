@@ -14,11 +14,11 @@ import {
   translate,
   vec,
 } from '../src/core/geometry';
-import { layoutBlocks, layoutBorder, layoutE2E, layoutRows, makeLookup } from '../src/core/layout';
-import { checkQuad, rowLayout, rowPaths, sortCorners, RowsParams } from '../src/core/rows';
+import { applyKnockouts, layoutBlocks, layoutBorder, layoutE2E, layoutElement, layoutRows, makeLookup } from '../src/core/layout';
+import { checkQuad, rowBaste, rowLayout, rowPaths, rowToMachine, rowToQuilt, sortCorners, RowsParams } from '../src/core/rows';
 import { BUILT_IN_PATTERNS, normalizePattern } from '../src/core/patterns';
-import { DEFAULT_SETTINGS, assignPasses, buildJob, makePlan, optimizeOrder, planFromBands } from '../src/core/planner';
-import { defaultElement } from '../src/core/project';
+import { DEFAULT_SETTINGS, assignPasses, buildJob, makePlan, optimizeOrder, planFromBands, clipToBand } from '../src/core/planner';
+import { defaultElement, newProject } from '../src/core/project';
 import { parseDXF, parseHPGL, parsePathData, parseTransform } from '../src/core/importers';
 import { jobToGcode } from '../src/machine/gcode';
 import { jobMoves } from '../src/machine/driver';
@@ -281,18 +281,26 @@ describe('row by row', () => {
     { x: 10, y: 14 },
     { x: 70, y: 14.2 },
   ]);
-  const params = (marks: RowsParams['marks']): RowsParams => ({
+  const params = (marks: RowsParams['marks'], baste = false): RowsParams => ({
     patternId: 'wave',
     repeats: 5,
+    depth: 12,
     stagger: 0.5,
     flipAltH: false,
     flipAltV: false,
     serpentine: true,
     lastRow: 'clip',
+    baste: { on: baste, spi: 4, inset: 0.25 },
     marks,
   });
+  const Q = (height: number) => ({ width: 60, height });
 
-  it('sorts corners marked in any order', () => {
+  it('is the default for a new quilt', () => {
+    const el = newProject().elements[0];
+    expect(el.type).toBe('rows');
+  });
+
+  it('sorts corners marked in any order and checks them', () => {
     expect(quad.tl).toEqual({ x: 10, y: 2 });
     expect(quad.tr).toEqual({ x: 70, y: 2 });
     expect(quad.br).toEqual({ x: 70, y: 14.2 });
@@ -302,55 +310,101 @@ describe('row by row', () => {
     expect(checkQuad(sortCorners([{ x: 0, y: 0 }, { x: 60, y: 0 }, { x: 0, y: 25 }, { x: 60, y: 25 }]), 18)).toMatch(/reach/);
   });
 
+  it('previews rows at the planned depth before anything is marked', () => {
+    const lay = rowLayout(params([]), Q(72), pat);
+    expect(lay.marked).toBe(false);
+    expect(lay.rows.length).toBe(6);
+    expect(lay.rows.every((r) => !r.marked && Math.abs(r.height - 12) < 1e-9)).toBe(true);
+  });
+
   it('lays out the whole quilt from the first row and the length', () => {
-    const lay = rowLayout(params([quad]), 72, pat)!;
-    const h = 12.1;
-    expect(lay.rowHeight).toBeCloseTo(h, 6);
-    expect(lay.rows.length).toBe(6); // 72 / 12.1 = 5.95 -> 6 rows, last one a bit short
+    const lay = rowLayout(params([quad]), Q(72), pat);
+    expect(lay.rowHeight).toBeCloseTo(12.1, 6);
+    expect(lay.rows.length).toBe(6);
     expect(lay.rows[0].marked).toBe(true);
     expect(lay.rows[1].marked).toBe(false);
     const last = lay.rows[5];
     expect(last.top + last.height).toBeCloseTo(72, 6);
-    // a small leftover is folded into the last row instead of making a sliver row
-    expect(rowLayout(params([quad]), 73, pat)!.rows.length).toBe(6);
-    // a big leftover makes a short last row that cuts the pattern off
-    const long = rowLayout(params([quad]), 80, pat)!;
+    expect(rowLayout(params([quad]), Q(73), pat).rows.length).toBe(6);
+    const long = rowLayout(params([quad]), Q(80), pat);
     expect(long.rows.length).toBe(7);
     expect(long.rows[6].patternScale).toBeGreaterThan(1);
   });
 
-  it('fits the pattern exactly into marked corners, crooked or not', () => {
-    const row2 = { tl: { x: 10.5, y: 3 }, tr: { x: 70.5, y: 2.6 }, br: { x: 70.5, y: 14.6 }, bl: { x: 10.5, y: 15 } };
-    const p = params([quad, row2]);
-    const lay = rowLayout(p, 72, pat)!;
-    const r1 = rowPaths(p, lay.rows[0], lay.repeats, pat);
-    expect(r1.length).toBe(1); // one continuous line across the row
-    expect(r1[0][0].x).toBeCloseTo(10, 3);
-    expect(r1[0][r1[0].length - 1].x).toBeCloseTo(70, 3);
-    const r2 = rowPaths(p, lay.rows[1], lay.repeats, pat);
-    // row 2 is sewn right to left, staggered by half a repeat, and stays inside its corners
-    const pts = r2.flat();
+  it('maps each row onto its own marked corners, exactly at all four', () => {
+    const row2 = { tl: { x: 10.5, y: 3 }, tr: { x: 70.5, y: 2.6 }, br: { x: 70.5, y: 14.6 }, bl: { x: 10.5, y: 15.2 } };
+    const lay = rowLayout(params([quad, row2]), Q(72), pat);
+    const r = lay.rows[1];
+    const W = lay.width;
+    const close = (a: { x: number; y: number }, b: { x: number; y: number }) => expect(dist(a, b)).toBeLessThan(1e-6);
+    close(rowToMachine(lay, r, { x: 0, y: r.top }), row2.tl);
+    close(rowToMachine(lay, r, { x: W, y: r.top }), row2.tr);
+    close(rowToMachine(lay, r, { x: W, y: r.top + r.height }), row2.br);
+    close(rowToMachine(lay, r, { x: 0, y: r.top + r.height }), row2.bl);
+    // and back again
+    const q = { x: 23.4, y: r.top + 5.1 };
+    close(rowToQuilt(lay, r, rowToMachine(lay, r, q)), q);
+  });
+
+  it('makes one continuous line per row inside the row, alternate rows reversed', () => {
+    const p = params([quad]);
+    const lay = rowLayout(p, Q(72), pat);
+    const r1 = rowPaths(p, lay, lay.rows[0], pat);
+    expect(r1.length).toBe(1);
+    expect(r1[0][0].x).toBeCloseTo(0, 3);
+    expect(r1[0][r1[0].length - 1].x).toBeCloseTo(lay.width, 3);
+    const r2 = rowPaths(p, lay, lay.rows[1], pat);
     expect(r2[0][0].x).toBeGreaterThan(r2[r2.length - 1].slice(-1)[0].x);
-    for (const pt of pts) {
-      expect(pt.x).toBeGreaterThan(10.5 - 1e-6);
-      expect(pt.x).toBeLessThan(70.5 + 1e-6);
-      const s = (pt.x - 10.5) / 60;
-      expect(pt.y).toBeGreaterThan(3 + (2.6 - 3) * s - 1e-6);
-      expect(pt.y).toBeLessThan(15 + (14.6 - 15) * s + 1e-6);
+    for (const pt of r2.flat()) {
+      expect(pt.y).toBeGreaterThanOrEqual(lay.rows[1].top - 1e-9);
+      expect(pt.y).toBeLessThanOrEqual(lay.rows[1].top + lay.rows[1].height + 1e-9);
     }
   });
 
-  it('makes one sewing pass per row, stacked down the quilt', () => {
-    const p = params([quad]);
-    const q = { width: 60, height: 72, fabric: '#fff', boundary: null };
-    const perRow = layoutRows(p, q, pat);
-    const lay = rowLayout(p, 72, pat)!;
-    const plan = planFromBands(lay.rows.map((r, i) => ({ top: r.top, bottom: r.top + r.height, lines: perRow[i] })), DEFAULT_SETTINGS);
-    expect(plan.passes.length).toBe(6);
-    expect(plan.passes[1].advanceBefore).toBeCloseTo(12.1, 6);
-    // quilt coordinates: row 1 starts at the origin, row 2 sits below it
-    expect(perRow[0][0][0].x).toBeCloseTo(0, 3);
-    expect(perRow[0][0][0].y).toBeGreaterThan(-1e-6);
-    for (const pt of perRow[1].flat()) expect(pt.y).toBeGreaterThan(12.1 - 0.3);
+  it('bastes the top in row 1, the sides in every row and the bottom in the last', () => {
+    const p = params([quad], true);
+    const lay = rowLayout(p, Q(36), pat);
+    expect(lay.rows.length).toBe(3);
+    const ys = (i: number) => rowBaste(p, lay, lay.rows[i]).flat().map((v) => v.y);
+    expect(Math.min(...ys(0))).toBeCloseTo(0.25, 6);
+    expect(rowBaste(p, lay, lay.rows[1]).length).toBe(2); // two sides
+    expect(Math.max(...ys(2))).toBeCloseTo(36 - 0.25, 6);
+  });
+
+  it('sews borders and custom areas a row at a time, with basting first', () => {
+    const project = newProject();
+    const rows = project.elements[0];
+    if (rows.type !== 'rows') throw new Error();
+    rows.params.marks = [quad];
+    rows.params.baste.on = true;
+    const border = defaultElement('border', project.quilt);
+    const area = defaultElement('area', project.quilt);
+    if (area.type === 'area') area.params.points = [{ x: 20, y: 20 }, { x: 40, y: 20 }, { x: 40, y: 40 }, { x: 20, y: 40 }];
+    project.elements.push(border, area);
+    const lookup = makeLookup([]);
+    const lay = rowLayout(rows.params, project.quilt, pat);
+    const perRow = layoutRows(rows.params, project.quilt, lookup('meander')!);
+    const borderLines = layoutElement(border, project, lookup);
+    const bands = lay.rows.map((r, i) => ({
+      top: r.top,
+      bottom: r.top + r.height,
+      lines: [...applyKnockouts(perRow[i].lines, rows, project), ...clipToBand(borderLines, r.top, r.top + r.height)],
+      baste: perRow[i].baste.map((line) => ({ line, spi: 4 })),
+    }));
+    const plan = planFromBands(bands, DEFAULT_SETTINGS);
+    expect(plan.passes.length).toBe(lay.rows.length);
+    // every row has border on both sides
+    for (const ps of plan.passes) {
+      const xs = ps.paths.flat().map((v) => v.x);
+      expect(Math.min(...xs)).toBeLessThan(6);
+      expect(Math.max(...xs)).toBeGreaterThan(54);
+    }
+    // nothing sewn inside the custom area (except along its edge)
+    const inside = plan.passes.flatMap((ps) => ps.paths.flat()).filter((v) => v.x > 20.05 && v.x < 39.95 && v.y > 20.05 && v.y < 39.95);
+    expect(inside.length).toBe(0);
+    // basting comes first in the job, at its own stitch length
+    const job = buildJob(plan.passes[0], DEFAULT_SETTINGS, (v) => v);
+    const firstStitch = job.ops.find((o) => o.kind === 'stitch');
+    expect(firstStitch && firstStitch.kind === 'stitch' && firstStitch.spi).toBe(4);
   });
 });

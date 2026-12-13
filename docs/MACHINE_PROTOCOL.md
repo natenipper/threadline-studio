@@ -91,3 +91,15 @@ from the start of the job.
 * Treat `pause` and `stop` as immediate and highest priority.
 * Never move the head with the needle down except for `stitch` and `tie` ops.
 * Report thread breaks, bobbin-empty sensors and e-stop as `error` + `status`.
+
+### Stitch length per op
+
+A `stitch` op may carry `"spi": n` (stitches per inch) when it should be sewn
+at its own stitch length, for example long basting stitches. Without it, use
+the machine's normal stitch length.
+
+### Inputs
+
+A bridge may report controller inputs, such as a button on the handles:
+`{"type":"input","number":5,"on":false}`. Send every input's level once after
+`welcome` (so the app knows its resting level), then only changes.

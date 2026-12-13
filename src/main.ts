@@ -1,6 +1,6 @@
 import './styles.css';
-import { App, Tool } from './app';
-import { apply, Vec } from './core/geometry';
+import { App, POINT_TOOLS, Tool } from './app';
+import { Vec } from './core/geometry';
 import { buildJob, formatDuration } from './core/planner';
 import { newProject, Project } from './core/project';
 import { gcodeFile } from './machine/gcode';
@@ -131,6 +131,8 @@ const TOOLS: [Tool, string, string, string][] = [
   ['draw', 'pen', 'Draw freehand (P)', 'Draw a stitch line with the mouse, pen or finger.'],
   ['ditch', 'ditch', 'Stitch in the ditch (D)', 'Click points along a seam (or use “Add needle point”). Double-click or Enter to finish.'],
   ['boundary', 'boundary', 'Sewing boundary (B)', 'Click the corners of the area to quilt. Double-click or Enter to finish.'],
+  ['area', 'target', 'Custom area (A)', 'Click around the area (or put the needle on each point and press the handle button). Other designs will stop at its edge. Double-click or Enter to finish.'],
+  ['baste', 'needle', 'Baste line', 'Click the points of a straight basting line (or use the needle and handle button). Enter to finish.'],
 ];
 
 function renderToolbar() {
@@ -156,7 +158,7 @@ function renderToolbar() {
   const text = extra[app.tool] ?? (app.tool !== 'select' ? t?.[3] : '');
   hint.textContent = text ?? '';
   hint.classList.toggle('show', !!text);
-  if (app.draft.length && (app.tool === 'ditch' || app.tool === 'boundary'))
+  if (app.draft.length && (POINT_TOOLS.includes(app.tool)))
     hint.append(' ', h('button', { class: 'btn primary small', onclick: () => app.commitDraft() }, 'Finish'), h('button', { class: 'btn small', onclick: () => app.setTool('select') }, 'Cancel'));
 }
 
@@ -323,6 +325,8 @@ canvas.addEventListener('pointerdown', (e) => {
       return;
     case 'ditch':
     case 'boundary':
+    case 'area':
+    case 'baste':
       if (e.detail >= 2) return; // double-click handled below
       app.draft.push(snapToHead(q));
       renderToolbar();
@@ -352,7 +356,7 @@ function snapToHead(q: Vec): Vec {
 }
 
 canvas.addEventListener('dblclick', () => {
-  if (app.tool === 'ditch' || app.tool === 'boundary') app.commitDraft();
+  if (POINT_TOOLS.includes(app.tool)) app.commitDraft();
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -387,7 +391,7 @@ canvas.addEventListener('pointermove', (e) => {
       renderer.request();
       return;
     case 'head':
-      (app.driver as SimulatorDriver).handMove(apply(app.machineMat(), q));
+      (app.driver as SimulatorDriver).handMove(app.toMachine(q));
       return;
     case 'draw':
       if (Math.hypot(q.x - app.draft[app.draft.length - 1].x, q.y - app.draft[app.draft.length - 1].y) * app.view.scale > 2) {
@@ -478,7 +482,7 @@ window.addEventListener('keydown', (e) => {
     case 'Delete':
     case 'Backspace':
       if (app.tool === 'rowCorners') app.undoRowCorner();
-      else if (app.tool === 'ditch' || app.tool === 'boundary') {
+      else if (POINT_TOOLS.includes(app.tool)) {
         app.draft.pop();
         renderer.request();
       } else if (app.selectedId && app.mode === 'design') app.removeElement(app.selectedId);
@@ -509,6 +513,9 @@ window.addEventListener('keydown', (e) => {
       return;
     case 'b':
       app.setTool('boundary');
+      return;
+    case 'a':
+      app.setTool('area');
       return;
     case 'm':
     case 'M':
@@ -615,7 +622,7 @@ ${lines}
 }
 
 function exportGcode() {
-  const jobs = app.plan.passes.map((p) => buildJob(p, app.settings, app.machineMat(p.index)));
+  const jobs = app.plan.passes.map((p) => buildJob(p, app.settings, (pt) => app.toMachine(pt, p.index)));
   const text = gcodeFile(jobs, { stitchSpeed: app.settings.stitchSpeed, travelSpeed: app.settings.travelSpeed, invertY: app.settings.invertY }, app.project.name);
   download(`${app.project.name || 'quilt'}.gcode`, text);
 }

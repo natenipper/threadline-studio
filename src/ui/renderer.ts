@@ -1,5 +1,5 @@
 import { App } from '../app';
-import { Polyline, Vec, apply, invert } from '../core/geometry';
+import { Polyline, Vec } from '../core/geometry';
 import { borderSides } from '../core/layout';
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -216,27 +216,39 @@ export class Renderer {
       }
     }
 
-    // row-by-row corners
+    // row-by-row rows: plain rectangles on the quilt (the machine follows the marked corners)
     if (app.rows) {
+      const W = app.rows.width;
       for (const r of app.rows.rows) {
-        const toQ = invert(app.machineMat(r.index));
-        const pts = [r.quad.tl, r.quad.tr, r.quad.br, r.quad.bl, r.quad.tl].map((p) => apply(toQ, p));
+        const pts = [
+          { x: 0, y: r.top },
+          { x: W, y: r.top },
+          { x: W, y: r.top + r.height },
+          { x: 0, y: r.top + r.height },
+          { x: 0, y: r.top },
+        ];
         const cur = sew && r.index === app.currentPass;
         this.stroke([pts], r.marked ? (cur ? '#21c37b' : 'rgba(33,195,123,0.6)') : 'rgba(80,140,255,0.45)', cur ? 2 : 1.2, r.marked ? undefined : [5, 4]);
         if (r.marked) for (const p of pts.slice(0, 4)) this.dot(p, 3, '#21c37b');
-        this.label(`Row ${r.index + 1}`, pts[0], r.marked ? '#1a9c62' : 'rgba(60,90,160,0.9)');
+        this.label(`Row ${r.index + 1}${r.marked ? '' : app.rows.marked ? ' (not marked yet)' : ' (preview)'}`, pts[0], r.marked ? '#1a9c62' : 'rgba(60,90,160,0.9)');
       }
     }
+    // basting lines (long dashes)
+    for (const ps of app.plan.passes) if (ps.baste.length) this.stroke(ps.baste.map((b) => b.line), '#b07a2a', 1.4, [10, 6]);
+    // custom areas
+    for (const el of app.project.elements)
+      if (el.visible && el.type === 'area' && el.params.points.length >= 3)
+        this.stroke([[...el.params.points, el.params.points[0]]], '#e07b39', el.id === app.selectedId ? 2.2 : 1.4, [4, 3]);
     if (app.rowMark) {
-      const toQ = invert(app.rowMarkMat(app.rowMark.row));
-      const pts = app.rowMark.pts.map((p) => apply(toQ, p));
+      const row = app.rowMark.row;
+      const pts = app.rowMark.pts.map((p) => app.machineToQuilt(p, row));
       if (pts.length > 1) this.stroke([pts], '#f0a030', 2, [6, 4]);
       for (const p of pts) this.dot(p, 6, '#f0a030', '#fff');
     }
 
     // tool drafts
     if (app.draft.length) {
-      const col = app.tool === 'boundary' ? '#2f9e6b' : '#7c5cff';
+      const col = app.tool === 'boundary' ? '#2f9e6b' : app.tool === 'area' ? '#e07b39' : app.tool === 'baste' ? '#b07a2a' : '#7c5cff';
       const pts = app.tool !== 'draw' && this.hover ? [...app.draft, this.hover] : app.draft;
       this.stroke([pts], col, 2, app.tool === 'draw' ? undefined : [6, 4]);
       if (app.tool !== 'draw') for (const p of app.draft) this.dot(p, 4, col);

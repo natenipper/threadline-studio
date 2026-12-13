@@ -1,6 +1,6 @@
 import { Polyline, Vec } from './geometry';
 import { Pattern } from './patterns';
-import { RowsParams } from './rows';
+import { DEFAULT_BASTE, RowsParams } from './rows';
 
 export interface QuiltSpec {
   width: number; // inches, across the frame
@@ -69,7 +69,26 @@ export interface MotifParams {
 
 export interface FreehandParams {
   paths: Polyline[];
-  origin: 'drawn' | 'taught' | 'ditch' | 'imported';
+  origin: 'drawn' | 'taught' | 'ditch' | 'imported' | 'baste';
+  /** Own stitch length, e.g. long basting stitches. Sewn first in its pass. */
+  spi?: number;
+}
+
+/**
+ * An area marked on the quilt (by needle or on screen), for custom quilting.
+ * 'keepout' keeps every other design out so it can be quilted separately;
+ * 'fill' also fills it with its own pattern.
+ */
+export interface AreaParams {
+  points: Vec[];
+  mode: 'keepout' | 'fill';
+  patternId: string;
+  repeatWidth: number;
+  rowHeight: number;
+  /** Stitch around the edge of the area. */
+  outline: boolean;
+  /** Where other designs are cut by the area, travel along its edge instead of tying off. */
+  echo: boolean;
 }
 
 interface ElementBase {
@@ -85,7 +104,8 @@ export type Element =
   | (ElementBase & { type: 'border'; params: BorderParams })
   | (ElementBase & { type: 'motif'; params: MotifParams })
   | (ElementBase & { type: 'freehand'; params: FreehandParams })
-  | (ElementBase & { type: 'rows'; params: RowsParams });
+  | (ElementBase & { type: 'rows'; params: RowsParams })
+  | (ElementBase & { type: 'area'; params: AreaParams });
 
 export type ElementType = Element['type'];
 
@@ -110,7 +130,8 @@ export function newProject(): Project {
     version: 1,
     name: 'Untitled quilt',
     quilt,
-    elements: [defaultElement('e2e', quilt)],
+    // row by row is how quilts are normally sewn on the frame
+    elements: [defaultElement('rows', quilt)],
     customPatterns: [],
     progress: { completedPasses: [] },
   };
@@ -185,7 +206,25 @@ export function defaultElement(type: ElementType, q: QuiltSpec): Element {
         ...base,
         type,
         name: 'Row by row',
-        params: { patternId: 'meander', repeats: 0, stagger: 0, flipAltH: false, flipAltV: false, serpentine: true, lastRow: 'clip', marks: [] },
+        params: {
+          patternId: 'meander',
+          repeats: 0,
+          depth: 12,
+          stagger: 0,
+          flipAltH: false,
+          flipAltV: false,
+          serpentine: true,
+          lastRow: 'clip',
+          baste: { ...DEFAULT_BASTE },
+          marks: [],
+        },
+      };
+    case 'area':
+      return {
+        ...base,
+        type,
+        name: 'Custom area',
+        params: { points: [], mode: 'keepout', patternId: 'pebbles', repeatWidth: 4, rowHeight: 4, outline: true, echo: true },
       };
   }
 }
@@ -197,4 +236,5 @@ export const ELEMENT_LABELS: Record<ElementType, string> = {
   motif: 'Motif',
   freehand: 'Freehand',
   rows: 'Row by row',
+  area: 'Custom area',
 };

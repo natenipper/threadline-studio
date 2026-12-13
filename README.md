@@ -63,6 +63,21 @@ autosaved in the browser, and projects can be saved and opened as files.
   pattern is fitted exactly to them, even when the row is a little crooked.
 - Repeats across, stagger, flip alternate rows, right-to-left on alternate rows.
 - Beeps on every marked point so you can work without looking at the screen.
+- It is the default for a new quilt. Before row 1 is marked, the quilt is
+  previewed at a planned row depth. A quilt small enough for one pass is just
+  one row.
+- Pattern size: repeats across (− / + for bigger / smaller), with the repeat
+  size shown, or "natural shape" to keep the pattern's proportions.
+- Borders are sewn row by row with everything else: each row sews its piece
+  of both side borders (top border in row 1, bottom in the last), and the
+  rows' pattern is fitted inside the border. No separate rolling for borders.
+- Custom areas: mark the outline with the needle (or on screen). Other designs
+  stop at its edge (optionally running along the edge instead of tying off),
+  and the area can be left empty for custom work or filled with its own
+  pattern.
+- Basting: tick "Baste the quilt edges" to baste the top in row 1, the sides
+  in every row and the bottom in the last row, at its own stitches per inch,
+  before the pattern. Or mark a baste line anywhere with the needle.
 
 **Design**
 - Edge-to-edge (pantograph) rows: repeat width and row height, nesting

@@ -41,8 +41,22 @@ export interface Pass {
   bandTop: number;
   bandBottom: number;
   paths: Polyline[];
+  /** Lines sewn first with their own stitch length (basting), in sewing order. */
+  baste: { line: Polyline; spi: number }[];
   stitchLength: number;
   advanceBefore: number; // inches to advance the quilt before this pass
+}
+
+export interface Band {
+  top: number;
+  bottom: number;
+  lines: Polyline[];
+  baste?: { line: Polyline; spi: number }[];
+}
+
+/** The part of some lines that lies between two quilt heights. */
+export function clipToBand(lines: Polyline[], top: number, bottom: number): Polyline[] {
+  return lines.flatMap((l) => bandClip(l, top, bottom));
 }
 
 export interface Plan {
@@ -140,13 +154,25 @@ export function optimizeOrder(lines: Polyline[], start: Vec): Polyline[] {
   return out;
 }
 
-export function makePlan(lines: Polyline[], s: MachineSettings): Plan {
-  const raw = assignPasses(lines, s.throatDepth).map((rp) => ({ top: rp.top, bottom: rp.top + s.throatDepth, lines: rp.items.map((i) => i.line) }));
+export function makePlan(lines: Polyline[], s: MachineSettings, baste: { line: Polyline; spi: number }[] = []): Plan {
+  const all = [...lines, ...baste.map((b) => b.line)];
+  const raw: Band[] = assignPasses(all, s.throatDepth).map((rp) => ({
+    top: rp.top,
+    bottom: rp.top + s.throatDepth,
+    lines: rp.items.filter((i) => i.order < lines.length).map((i) => i.line),
+    baste: [],
+  }));
+  // basting goes into the passes it falls in, cut at each pass edge
+  for (const b of baste)
+    raw.forEach((band, i) => {
+      const next = raw[i + 1]?.top ?? Infinity;
+      for (const piece of bandClip(b.line, band.top, Math.min(band.bottom, next))) band.baste!.push({ line: piece, spi: b.spi });
+    });
   return planFromBands(raw, s);
 }
 
 /** A plan whose passes are given directly, e.g. one pass per marked row. */
-export function planFromBands(raw: { top: number; bottom: number; lines: Polyline[] }[], s: MachineSettings): Plan {
+export function planFromBands(raw: Band[], s: MachineSettings): Plan {
   const warnings: string[] = [];
   let stitchLength = 0;
   let travelLength = 0;
@@ -154,14 +180,21 @@ export function planFromBands(raw: { top: number; bottom: number; lines: Polylin
   let prevTop = raw.length ? raw[0].top : 0;
   let at: Vec | null = null;
   const passes: Pass[] = raw.map((rp, index) => {
+    const baste = (rp.baste ?? []).filter((b) => b.line.length >= 2);
+    if (baste.length) at = baste[baste.length - 1].line.slice(-1)[0];
     let paths = rp.lines.filter((l) => l.length >= 2);
     if (s.optimizeOrder) paths = optimizeOrder(paths, at ?? paths[0]?.[0] ?? { x: 0, y: rp.top });
-    const len = paths.reduce((a, l) => a + polylineLength(l), 0);
+    const basteLen = baste.reduce((a, b) => a + polylineLength(b.line), 0);
+    if (basteLen) {
+      stitchLength += basteLen;
+      tieOffs += 2 * baste.length;
+    }
+    const len = paths.reduce((a, l) => a + polylineLength(l), 0) + basteLen;
     const b = boundsOf(paths);
     if (b.maxX - b.minX > s.fieldWidth + 1e-6)
       warnings.push(`Pass ${index + 1} is ${(b.maxX - b.minX).toFixed(1)}" wide, more than the ${s.fieldWidth}" carriage travel.`);
     // travel & tie-offs
-    let pos: Vec | null = null;
+    let pos: Vec | null = baste.length ? baste[baste.length - 1].line.slice(-1)[0] : null;
     for (const l of paths) {
       const gap = pos ? dist(pos, l[0]) : Infinity;
       if (!pos || gap > s.joinDistance) {
@@ -171,12 +204,13 @@ export function planFromBands(raw: { top: number; bottom: number; lines: Polylin
       pos = l[l.length - 1];
     }
     if (paths.length) at = { x: paths[paths.length - 1].slice(-1)[0].x, y: paths[paths.length - 1].slice(-1)[0].y };
-    stitchLength += len;
+    stitchLength += len - basteLen;
     const pass: Pass = {
       index,
       bandTop: rp.top,
       bandBottom: rp.bottom,
       paths,
+      baste,
       stitchLength: len,
       advanceBefore: index === 0 ? 0 : rp.top - prevTop,
     };
@@ -210,7 +244,7 @@ export function planFromBands(raw: { top: number; bottom: number; lines: Polylin
 export type JobOp =
   | { kind: 'travel'; to: Vec }
   | { kind: 'tie'; at: Vec; dir: Vec; stitches: number; length: number }
-  | { kind: 'stitch'; points: Vec[]; source: { path: number; fromSegment: number } };
+  | { kind: 'stitch'; points: Vec[]; source: { path: number; fromSegment: number }; spi?: number };
 
 export interface MachineJob {
   id: string;
@@ -234,12 +268,24 @@ function unitDir(a: Vec, b: Vec): Vec {
 export function buildJob(
   pass: Pass,
   s: MachineSettings,
-  toMachine: Mat,
+  toMachine: Mat | ((p: Vec) => Vec),
   startAt?: { path: number; segment: number; t: number },
 ): MachineJob {
   const ops: JobOp[] = [];
   let pos: Vec | null = null;
   let stitchLength = 0;
+  const map = typeof toMachine === 'function' ? toMachine : (p: Vec) => apply(toMachine, p);
+  // basting first, each line tied off on its own, at its own stitch length
+  if (!startAt)
+    for (const b of pass.baste ?? []) {
+      const m = b.line.map(map);
+      if (pos) ops.push({ kind: 'tie', at: pos, dir: { x: 0, y: 0 }, stitches: s.tieOffStitches, length: s.tieOffLength });
+      ops.push({ kind: 'travel', to: m[0] });
+      ops.push({ kind: 'tie', at: m[0], dir: unitDir(m[0], m[1]), stitches: s.tieOffStitches, length: s.tieOffLength });
+      ops.push({ kind: 'stitch', points: m, source: { path: -1, fromSegment: 0 }, spi: b.spi });
+      stitchLength += polylineLength(m);
+      pos = m[m.length - 1];
+    }
   pass.paths.forEach((path, pi) => {
     if (startAt && pi < startAt.path) return;
     let pts = path;
@@ -250,7 +296,7 @@ export function buildJob(
       pts = [{ x: a.x + (b.x - a.x) * startAt.t, y: a.y + (b.y - a.y) * startAt.t }, ...path.slice(startAt.segment + 1)];
       fromSegment = startAt.segment;
     }
-    const m = pts.map((p) => apply(toMachine, p));
+    const m = pts.map(map);
     if (m.length < 2) return;
     const gap = pos ? dist(pos, m[0]) : Infinity;
     if (pos && gap <= s.joinDistance) {

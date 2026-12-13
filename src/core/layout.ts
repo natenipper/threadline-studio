@@ -20,10 +20,11 @@ import {
   translate,
   vec,
   Vec,
+  Rect,
 } from './geometry';
 import { BUILT_IN_PATTERNS, Pattern } from './patterns';
-import { rowLayout, rowOffset, rowPaths } from './rows';
-import { BlockParams, BorderParams, E2EParams, Element, MotifParams, Project, QuiltSpec } from './project';
+import { RowsParams, rowBaste, rowLayout, rowPaths } from './rows';
+import { AreaParams, BlockParams, BorderParams, E2EParams, Element, MotifParams, Project, QuiltSpec } from './project';
 
 export type PatternLookup = (id: string) => Pattern | undefined;
 
@@ -210,12 +211,14 @@ export function knockoutShape(p: MotifParams): Polyline | null {
 }
 
 export function knockoutsFor(el: Element, project: Project): { shape: Polyline; echo: boolean }[] {
-  if (el.type === 'motif' || el.type === 'freehand' || el.type === 'rows') return [];
+  if (el.type === 'motif' || el.type === 'freehand' || el.type === 'area') return [];
   const out: { shape: Polyline; echo: boolean }[] = [];
   for (const e of project.elements) {
-    if (!e.visible || e.type !== 'motif' || e.id === el.id) continue;
-    const shape = knockoutShape(e.params);
-    if (shape) out.push({ shape, echo: e.params.knockoutEcho !== false });
+    if (!e.visible || e.id === el.id) continue;
+    if (e.type === 'motif') {
+      const shape = knockoutShape(e.params);
+      if (shape) out.push({ shape, echo: e.params.knockoutEcho !== false });
+    } else if (e.type === 'area' && e.params.points.length >= 3) out.push({ shape: e.params.points, echo: e.params.echo });
   }
   return out;
 }
@@ -250,12 +253,7 @@ export function layoutMotif(p: MotifParams, pat: Pattern): Polyline[] {
 }
 
 export function layoutElement(el: Element, project: Project, lookup: PatternLookup): Polyline[] {
-  let lines = layoutRaw(el, project, lookup);
-  for (const k of knockoutsFor(el, project)) {
-    lines = cutOut(lines, k.shape);
-    if (k.echo) lines = echoJoin(lines, k.shape);
-  }
-  return lines;
+  return applyKnockouts(layoutRaw(el, project, lookup), el, project);
 }
 
 function layoutRaw(el: Element, project: Project, lookup: PatternLookup): Polyline[] {
@@ -272,25 +270,86 @@ function layoutRaw(el: Element, project: Project, lookup: PatternLookup): Polyli
     case 'freehand':
       return el.params.paths.filter((l) => l.length >= 2);
     case 'rows':
-      return layoutRows(el.params, project.quilt, pat).flat();
+      return layoutRows(el.params, project.quilt, pat, insideRect(el, project)).flatMap((r) => r.lines);
+    case 'area':
+      return layoutArea(el.params, project.quilt, pat);
   }
 }
 
-/** Row-by-row stitch lines in quilt coordinates, one list per row. */
-export function layoutRows(p: Extract<Element, { type: 'rows' }>['params'], q: QuiltSpec, pat: Pattern): Polyline[][] {
-  const lay = rowLayout(p, q.height, pat);
-  if (!lay) return [];
-  return lay.rows.map((r) => {
-    const o = rowOffset(lay, r);
-    return rowPaths(p, r, lay.repeats, pat).map((l) => l.map((pt) => ({ x: pt.x - o.x, y: pt.y - o.y })));
-  });
+/** Row-by-row stitch lines in quilt coordinates, per row: the pattern and any basting. */
+export function layoutRows(p: RowsParams, q: QuiltSpec, pat: Pattern, inside?: Rect | null): { lines: Polyline[]; baste: Polyline[] }[] {
+  const lay = rowLayout(p, q, pat);
+  return lay.rows.map((r) => ({ lines: rowPaths(p, lay, r, pat, inside ?? undefined), baste: rowBaste(p, lay, r) }));
+}
+
+/** A custom area: optionally filled with its own pattern and stitched around. */
+export function layoutArea(p: AreaParams, q: QuiltSpec, pat: Pattern): Polyline[] {
+  if (p.points.length < 3) return [];
+  const out: Polyline[] = [];
+  if (p.mode === 'fill') {
+    const xs = p.points.map((v) => v.x);
+    const ys = p.points.map((v) => v.y);
+    const params: E2EParams = {
+      patternId: p.patternId,
+      repeatWidth: Math.max(0.5, p.repeatWidth),
+      rowHeight: Math.max(0.25, p.rowHeight),
+      rowPitch: Math.max(0.25, p.rowHeight),
+      startY: Math.min(...ys),
+      startX: Math.min(...xs),
+      stagger: 0.5,
+      flipAltH: false,
+      flipAltV: false,
+      serpentine: true,
+      overhang: 0,
+      connect: true,
+      lockAspect: false,
+    };
+    out.push(...layoutE2E(params, { ...q, height: Math.max(...ys) + 1, boundary: p.points }, pat));
+  }
+  if (p.outline) out.push([...p.points, p.points[0]]);
+  return out;
+}
+
+/** Fill patterns (rows, edge-to-edge) stop at the inside edge of any border. */
+export function insideBorders(el: Element, project: Project): Polyline | null {
+  const r = insideRect(el, project);
+  return r ? rectPolygon(r) : null;
+}
+
+/** The rectangle inside all borders, for fill patterns; null when there is no border. */
+export function insideRect(el: Element, project: Project): Rect | null {
+  if (el.type !== 'rows' && el.type !== 'e2e') return null;
+  const q = project.quilt;
+  const gap = 0.25;
+  let r: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
+  for (const b of project.elements) {
+    if (!b.visible || b.type !== 'border') continue;
+    const d = b.params.inset + b.params.width + gap;
+    r ??= { minX: -1e6, minY: -1e6, maxX: 1e6, maxY: 1e6 };
+    if (b.params.left) r.minX = Math.max(r.minX, d);
+    if (b.params.top) r.minY = Math.max(r.minY, d);
+    if (b.params.right) r.maxX = Math.min(r.maxX, q.width - d);
+    if (b.params.bottom) r.maxY = Math.min(r.maxY, q.height - d);
+  }
+  return r;
+}
+
+/** Cut an element's lines around the motifs and custom areas that keep designs out. */
+export function applyKnockouts(lines: Polyline[], el: Element, project: Project): Polyline[] {
+  const inner = insideBorders(el, project);
+  if (inner) lines = clipAll(lines, inner);
+  for (const k of knockoutsFor(el, project)) {
+    lines = cutOut(lines, k.shape);
+    if (k.echo) lines = echoJoin(lines, k.shape);
+  }
+  return lines;
 }
 
 /** Layout cache keyed by element content so editing one element doesn't recompute all. */
 export class LayoutCache {
   private cache = new Map<string, { key: string; paths: Polyline[] }>();
   get(el: Element, project: Project, lookup: PatternLookup): Polyline[] {
-    const key = JSON.stringify([el.type, el.params, project.quilt.width, project.quilt.height, project.quilt.boundary, knockoutsFor(el, project)]);
+    const key = JSON.stringify([el.type, el.params, project.quilt.width, project.quilt.height, project.quilt.boundary, knockoutsFor(el, project), insideBorders(el, project)]);
     const hit = this.cache.get(el.id);
     if (hit && hit.key === key) return hit.paths;
     const paths = layoutElement(el, project, lookup);

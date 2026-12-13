@@ -1,7 +1,8 @@
-import { App, DriverKind, Settings } from '../app';
+import { App, DriverKind, POINT_TOOLS, Settings } from '../app';
 import { importByName } from '../core/importers';
 import { normalizePattern, Pattern } from '../core/patterns';
 import { formatDuration } from '../core/planner';
+import { DEFAULT_BASTE, naturalRepeats } from '../core/rows';
 import { ELEMENT_LABELS, Element, ElementType } from '../core/project';
 import { SerialGcodeDriver } from '../machine/serial-gcode';
 import { $, clear, fmt, h, icon, patternThumb, pickFile } from './dom';
@@ -206,6 +207,12 @@ export function renderLayers(app: App, root: HTMLElement) {
         h('span', null, 'Row by row (mark corners)'),
       ),
       h(
+        'button',
+        { class: 'btn wide', onclick: () => app.setTool('area'), title: 'Mark an area for custom quilting: other designs stop at its edge' },
+        icon('target', 16),
+        h('span', null, 'Custom area'),
+      ),
+      h(
         'div',
         { class: 'tool-hints' },
         btnTool(app, 'draw', 'pen', 'Draw freehand'),
@@ -262,8 +269,11 @@ function describe(app: App, el: Element): string {
       return `${el.params.origin} · ${el.params.paths.reduce((s, l) => s + l.length, 0)} points · ${tail}`;
     case 'rows': {
       const marked = el.params.marks.filter(Boolean).length;
-      return app.rows && el.visible ? `${pat} · ${app.rows.rows.length} rows · ${marked} marked · ${tail}` : `${pat} · mark row 1's corners to start`;
+      if (!app.rows || !el.visible) return `${pat} · hidden`;
+      return marked ? `${pat} · ${app.rows.rows.length} rows · ${marked} marked · ${tail}` : `${pat} · preview of ${app.rows.rows.length} rows · mark row 1 to start`;
     }
+    case 'area':
+      return el.params.mode === 'fill' ? `filled with ${pat} · ${el.params.points.length} corners` : `kept empty for custom quilting · ${el.params.points.length} corners`;
   }
 }
 
@@ -745,10 +755,43 @@ export function renderInspector(app: App, root: HTMLElement) {
       body = rowsPanel(app, rerender);
       break;
     }
+    case 'area': {
+      const p = el.params;
+      body = [
+        section(
+          'Custom area',
+          h('p', { class: 'muted small' }, 'Other designs (rows, borders, blocks) stop at the edge of this area, so you can quilt it your own way.'),
+          selectField<'keepout' | 'fill'>('Inside the area', p.mode, [
+            ['keepout', 'Leave empty (custom quilting)'],
+            ['fill', 'Fill with a pattern'],
+          ], (v) => {
+            ed('mode', () => (p.mode = v));
+            rerender();
+          }),
+          p.mode === 'fill'
+            ? [
+                pick(p.patternId, (id) => (p.patternId = id)),
+                numField('Repeat width', p.repeatWidth, (v) => ed('arw', () => (p.repeatWidth = Math.max(0.5, v))), { min: 1, max: 24, step: 0.25, unit: 'in' }),
+                numField('Row height', p.rowHeight, (v) => ed('arh', () => (p.rowHeight = Math.max(0.25, v))), { min: 0.5, max: 18, step: 0.25, unit: 'in' }),
+              ]
+            : null,
+          checkField('Stitch around the edge', p.outline, (v) => ed('aout', () => (p.outline = v))),
+          checkField('Rows travel along the edge instead of tying off', p.echo, (v) => ed('aecho', () => (p.echo = v))),
+        ),
+      ];
+      break;
+    }
     case 'freehand': {
       const p = el.params;
       const pts = p.paths.reduce((s, l) => s + l.length, 0);
       body = [
+        p.spi !== undefined
+          ? section(
+              'Basting',
+              numField('Stitches per inch', p.spi, (v) => ed('fspi', () => (p.spi = Math.max(1, Math.min(20, v)))), { step: 1, unit: 'spi', commit: true }),
+              h('p', { class: 'muted small' }, 'Sewn first in its row, with its own stitch length.'),
+            )
+          : null,
         section(
           'Freehand line',
           h('p', { class: 'muted small' }, `${p.paths.length} line(s), ${pts} points, origin: ${p.origin}. Drag it on the quilt to move it.`),
@@ -949,8 +992,10 @@ export function renderSew(app: App, root: HTMLElement) {
         app.rowsElement ? null : btn('Row by row', () => app.startRowMarking(0), { icon: 'layers', kind: app.tool === 'rowCorners' ? 'on' : '' }),
         btn('Ditch line', () => app.setTool('ditch'), { icon: 'ditch', kind: app.tool === 'ditch' ? 'on' : '' }),
         btn('Boundary', () => app.setTool('boundary'), { icon: 'boundary', kind: app.tool === 'boundary' ? 'on' : '' }),
-        btn('Add needle point', () => app.captureNeedlePoint(), { icon: 'needle', disabled: !app.connected || !(app.tool === 'ditch' || app.tool === 'boundary') }),
-        app.draft.length && (app.tool === 'ditch' || app.tool === 'boundary') ? h('span', { class: 'muted small' }, `${app.draft.length} point${app.draft.length > 1 ? 's' : ''}`) : null,
+        btn('Custom area', () => app.setTool('area'), { icon: 'target', kind: app.tool === 'area' ? 'on' : '' }),
+        btn('Baste line', () => app.setTool('baste'), { icon: 'needle', kind: app.tool === 'baste' ? 'on' : '' }),
+        btn('Add needle point', () => app.captureNeedlePoint(), { icon: 'needle', disabled: !app.connected || !POINT_TOOLS.includes(app.tool) }),
+        app.draft.length && POINT_TOOLS.includes(app.tool) ? h('span', { class: 'muted small' }, `${app.draft.length} point${app.draft.length > 1 ? 's' : ''}`) : null,
         app.draft.length ? btn('Finish', () => app.commitDraft(), { icon: 'check', kind: 'primary' }) : null,
       ),
       h(
@@ -1067,7 +1112,8 @@ function rowsPanel(app: App, rerender: () => void, sewing = false): HTMLElement[
   }
 
   const p = el.params;
-  const lay = app.rows;
+  const preview = app.rows;
+  const lay = preview?.marked ? preview : null;
   const q = app.project.quilt;
   const done = new Set(app.project.progress.completedPasses);
   const ed = (k: string, fn: () => void) => edit(app, 'rows' + k, fn, 'rows');
@@ -1120,17 +1166,49 @@ function rowsPanel(app: App, rerender: () => void, sewing = false): HTMLElement[
         rerender();
       }),
       numField('Quilt length', q.height, (v) => ed('len', () => (q.height = Math.max(1, v))), { step: 0.5, unit: 'in', commit: true, hint: 'Top to bottom, the direction the quilt rolls' }),
-      numField('Repeats across', p.repeats || (lay?.repeats ?? 0), (v) => ed('rep', () => (p.repeats = Math.max(0.5, v))), {
+      lay
+        ? null
+        : numField('Row depth', p.depth, (v) => ed('depth', () => (p.depth = Math.max(1, Math.min(app.settings.throatDepth, v)))), {
+            step: 0.25,
+            unit: 'in',
+            commit: true,
+            hint: 'Planned front-to-back size of each row, for the preview. Marking row 1’s corners sets the real size.',
+          }),
+      numField('Repeats across', p.repeats || (preview?.repeats ?? 0), (v) => ed('rep', () => (p.repeats = Math.max(0.5, v))), {
         step: 0.5,
         min: 0.5,
         commit: true,
         hint: 'How many times the pattern repeats across the row',
       }),
-      p.repeats ? h('div', { class: 'btn-row' }, btn('Fit repeats to the pattern shape', after(() => ed('rep', () => (p.repeats = 0))), { kind: 'ghost' })) : null,
+      preview
+        ? h(
+            'p',
+            { class: 'muted small' },
+            `Each repeat is ${fmt(preview.width / Math.max(0.5, preview.repeats), 2)}″ wide × ${fmt(preview.rowHeight, 2)}″ deep. ` +
+              `More repeats = a smaller, denser pattern; fewer = bigger. Natural shape: ${naturalRepeats(preview.width, preview.rowHeight, app.lookup(p.patternId))} across.`,
+          )
+        : null,
+      h(
+        'div',
+        { class: 'btn-row' },
+        btn('−', after(() => ed('rep', () => (p.repeats = Math.max(1, Math.round((p.repeats || preview?.repeats || 1) - 1))))), { title: 'Bigger pattern (fewer repeats)' }),
+        btn('+', after(() => ed('rep', () => (p.repeats = Math.round((p.repeats || preview?.repeats || 1) + 1)))), { title: 'Smaller pattern (more repeats)' }),
+        p.repeats ? btn('Natural shape', after(() => ed('rep', () => (p.repeats = 0))), { kind: 'ghost' }) : null,
+      ),
       numField('Stagger alternate rows', p.stagger, (v) => ed('stag', () => (p.stagger = Math.max(0, Math.min(1, v)))), { min: 0, max: 1, step: 0.05, unit: '×', commit: true }),
       checkField('Flip alternate rows left-right', p.flipAltH, (v) => ed('fh', () => (p.flipAltH = v))),
       checkField('Flip alternate rows upside down', p.flipAltV, (v) => ed('fv', () => (p.flipAltV = v))),
       checkField('Sew alternate rows right to left', p.serpentine, (v) => ed('serp', () => (p.serpentine = v))),
+      checkField('Baste the quilt edges', (p.baste ?? DEFAULT_BASTE).on, (v) => {
+        ed('bon', () => (p.baste = { ...(p.baste ?? DEFAULT_BASTE), on: v }));
+        rerender();
+      }, 'Top edge in row 1, both sides in every row, bottom in the last row, sewn before the pattern'),
+      (p.baste ?? DEFAULT_BASTE).on
+        ? [
+            numField('Basting stitches per inch', p.baste.spi, (v) => ed('bspi', () => (p.baste = { ...p.baste, spi: Math.max(1, Math.min(20, v)) })), { step: 1, unit: 'spi', commit: true }),
+            numField('Basting in from the edge', p.baste.inset, (v) => ed('bin', () => (p.baste = { ...p.baste, inset: Math.max(0, v) })), { step: 0.125, unit: 'in', commit: true }),
+          ]
+        : null,
       selectField<'clip' | 'fit'>('Short last row', p.lastRow, [
         ['clip', 'Cut the pattern off'],
         ['fit', 'Squash the pattern to fit'],

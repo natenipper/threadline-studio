@@ -13,10 +13,10 @@ import {
   simplify,
   translate,
 } from './core/geometry';
-import { LayoutCache, PatternLookup, layoutRows, makeLookup } from './core/layout';
+import { LayoutCache, PatternLookup, applyKnockouts, insideRect, layoutRows, makeLookup } from './core/layout';
 import { BUILT_IN_PATTERNS, Pattern } from './core/patterns';
-import { DEFAULT_SETTINGS, MachineJob, MachineSettings, Plan, buildJob, makePlan, planFromBands } from './core/planner';
-import { RowLayout, RowsParams, checkQuad, quadWidth, rowLayout, rowOffset, sortCorners } from './core/rows';
+import { DEFAULT_SETTINGS, MachineJob, MachineSettings, Plan, buildJob, clipToBand, makePlan, planFromBands } from './core/planner';
+import { DEFAULT_BASTE, RowLayout, RowsParams, checkQuad, quadWidth, rowLayout, rowToMachine, rowToQuilt, sortCorners } from './core/rows';
 import { Element, ElementType, Project, defaultElement, newProject, uid } from './core/project';
 import { Emitter, MachineDriver, MachineStatus, Move, jobMoves } from './machine/driver';
 import { BridgeDriver } from './machine/bridge';
@@ -24,7 +24,9 @@ import { SerialGcodeDriver } from './machine/serial-gcode';
 import { SimulatorDriver } from './machine/simulator';
 
 export type Mode = 'design' | 'sew';
-export type Tool = 'select' | 'pan' | 'draw' | 'ditch' | 'boundary' | 'sewFrom' | 'alignPick' | 'rowCorners';
+export type Tool = 'select' | 'pan' | 'draw' | 'ditch' | 'boundary' | 'area' | 'baste' | 'sewFrom' | 'alignPick' | 'rowCorners';
+/** Tools that collect points one at a time (clicks, needle, handle button). */
+export const POINT_TOOLS: Tool[] = ['ditch', 'boundary', 'area', 'baste'];
 export type DriverKind = 'simulator' | 'serial' | 'bridge';
 
 export interface Settings extends MachineSettings {
@@ -159,6 +161,11 @@ export class App extends Emitter<AppEvents> {
     if (p && p.version === 1 && Array.isArray(p.elements)) {
       p.progress ??= { completedPasses: [] };
       p.customPatterns ??= [];
+      for (const e of p.elements)
+        if (e.type === 'rows') {
+          e.params.depth ??= 12;
+          e.params.baste ??= { ...DEFAULT_BASTE };
+        }
       return p;
     }
     return newProject();
@@ -242,22 +249,40 @@ export class App extends Emitter<AppEvents> {
     this.paths.clear();
     for (const el of this.project.elements) this.paths.set(el.id, el.visible ? this.layout.get(el, this.project, this.lookup) : []);
     const rowsEl = this.rowsElement;
+    const visible = this.project.elements.filter((e) => e.visible);
+    const isBaste = (e: Element) => e.type === 'freehand' && !!e.params.spi;
+    const baste = visible.filter(isBaste).flatMap((e) => (this.paths.get(e.id) ?? []).map((line) => ({ line, spi: e.type === 'freehand' ? e.params.spi! : 0 })));
+    const others = visible.filter((e) => e !== rowsEl && !isBaste(e)).flatMap((e) => this.paths.get(e.id) ?? []);
     this.rows = null;
     if (rowsEl) {
-      const pat = this.lookup(rowsEl.params.patternId);
-      this.rows = rowLayout(rowsEl.params, this.project.quilt.height, pat);
-      const perRow = pat ? layoutRows(rowsEl.params, this.project.quilt, pat) : [];
+      // every row is one pass: its own pattern, plus whatever else falls in its band
+      // (borders, custom areas, motifs, ditch lines), so nothing needs a separate roll
+      const pat = this.lookup(rowsEl.params.patternId) ?? BUILT_IN_PATTERNS[0];
+      this.rows = rowLayout(rowsEl.params, this.project.quilt, pat, { x: this.settings.quiltOffsetX, y: this.settings.fieldOffsetY });
+      const perRow = layoutRows(rowsEl.params, this.project.quilt, pat, insideRect(rowsEl, this.project));
+      const bSpi = rowsEl.params.baste?.spi ?? 4;
       this.plan = planFromBands(
-        (this.rows?.rows ?? []).map((r, i) => ({ top: r.top, bottom: r.top + r.height, lines: perRow[i] ?? [] })),
+        this.rows.rows.map((r, i) => {
+          const y0 = r.top;
+          const y1 = r.top + r.height;
+          return {
+            top: y0,
+            bottom: y1,
+            lines: [...applyKnockouts(perRow[i]?.lines ?? [], rowsEl, this.project), ...clipToBand(others, y0, y1)],
+            baste: [
+              ...(perRow[i]?.baste ?? []).map((line) => ({ line, spi: bSpi })),
+              ...baste.flatMap((b) => clipToBand([b.line], y0, y1).map((line) => ({ line, spi: b.spi }))),
+            ],
+          };
+        }),
         this.settings,
       );
-      const others = this.project.elements.filter((e) => e.visible && e !== rowsEl).length;
-      if (others) this.plan.warnings.push(`Row-by-row is on: only “${rowsEl.name}” is sewn. Hide it to sew the other ${others} layer${others > 1 ? 's' : ''}.`);
-      for (const r of this.rows?.rows ?? [])
+      if (visible.some((e) => e.type === 'e2e'))
+        this.plan.warnings.push('An edge-to-edge layer is also turned on, so it will be sewn on top of the rows. Hide it if you only want the rows.');
+      for (const r of this.rows.rows)
         if (r.height > this.settings.throatDepth + 0.5) this.plan.warnings.push(`Row ${r.index + 1} is ${r.height.toFixed(1)}″ deep, more than the ${this.settings.throatDepth}″ the head reaches.`);
     } else {
-      const all = this.project.elements.flatMap((e) => this.paths.get(e.id) ?? []);
-      this.plan = makePlan(all, this.settings);
+      this.plan = makePlan(others, this.settings, baste);
     }
     if (this.currentPass >= this.plan.passes.length) this.currentPass = Math.max(0, this.plan.passes.length - 1);
     this.emit('plan', null);
@@ -399,6 +424,18 @@ export class App extends Emitter<AppEvents> {
       this.project.quilt.boundary = pts.slice();
       this.changed();
       this.toast('Custom sewing boundary set — patterns are now clipped to it', 'ok');
+    } else if (this.tool === 'area' && pts.length >= 3) {
+      this.addElement('area', (e) => {
+        if (e.type === 'area') e.params.points = pts.slice();
+      });
+      this.toast('Custom area added. Other designs now stop at its edge; choose “Fill with a pattern” to quilt it too.', 'ok');
+    } else if (this.tool === 'baste' && pts.length >= 2) {
+      this.addElement('freehand', (e) => {
+        if (e.type !== 'freehand') return;
+        e.name = 'Baste line';
+        e.params = { paths: [pts.slice()], origin: 'baste', spi: 4 };
+      });
+      this.toast('Baste line added (4 stitches per inch, sewn first in its row)', 'ok');
     } else if (this.tool === 'draw' && pts.length >= 2) {
       this.addElement('freehand', (e) => {
         if (e.type !== 'freehand') return;
@@ -431,17 +468,23 @@ export class App extends Emitter<AppEvents> {
   machineMat(passIndex = this.currentPass): Mat {
     const aligned = this.alignments.get(passIndex);
     if (aligned) return aligned;
-    const r = this.rows?.rows[passIndex] ?? (this.rows && this.rows.rows[this.rows.rows.length - 1]);
-    if (this.rows && r) {
-      const o = rowOffset(this.rows, r);
-      return translate(o.x, o.y);
-    }
     const pass = this.plan.passes[passIndex];
     const top = pass ? pass.bandTop : 0;
     return compose(translate(0, -top), translate(this.settings.quiltOffsetX, this.settings.fieldOffsetY));
   }
+  /** The row used for a pass in row-by-row mode (the last row for anything past the end). */
+  private rowFor(passIndex: number) {
+    if (!this.rows || this.alignments.has(passIndex)) return null;
+    return this.rows.rows[Math.min(passIndex, this.rows.rows.length - 1)] ?? null;
+  }
+  /** Quilt point → machine point for a pass. In row-by-row it goes through the row's marked corners. */
+  toMachine(p: Vec, passIndex = this.currentPass): Vec {
+    const r = this.rowFor(passIndex);
+    return r ? rowToMachine(this.rows!, r, p) : apply(this.machineMat(passIndex), p);
+  }
   machineToQuilt(p: Vec, passIndex = this.currentPass): Vec {
-    return apply(invert(this.machineMat(passIndex)), p);
+    const r = this.rowFor(passIndex);
+    return r ? rowToQuilt(this.rows!, r, p) : apply(invert(this.machineMat(passIndex)), p);
   }
   get headQuilt(): Vec {
     return this.machineToQuilt(this.machine.pos);
@@ -520,7 +563,8 @@ export class App extends Emitter<AppEvents> {
     const t = this.trailState;
     if (!t || !this.activeJob) return;
     const lines = this.trails.get(this.activeJob.passIndex)!;
-    const toQ = invert(this.machineMat(this.activeJob.passIndex));
+    const pi = this.activeJob.passIndex;
+    const toQ = (p: Vec) => this.machineToQuilt(p, pi);
     const last = () => lines[lines.length - 1];
     if (t.partial) {
       last()?.pop();
@@ -535,16 +579,16 @@ export class App extends Emitter<AppEvents> {
       }
       const len = Math.hypot(m.to.x - m.from.x, m.to.y - m.from.y);
       if (!t.penDown) {
-        lines.push([apply(toQ, m.from)]);
+        lines.push([toQ(m.from)]);
         t.penDown = true;
       }
       if (t.done + len <= stitched + 1e-9) {
-        last().push(apply(toQ, m.to));
+        last().push(toQ(m.to));
         t.done += len;
         t.i++;
       } else {
         const k = len ? (stitched - t.done) / len : 0;
-        last().push(apply(toQ, { x: m.from.x + (m.to.x - m.from.x) * k, y: m.from.y + (m.to.y - m.from.y) * k }));
+        last().push(toQ({ x: m.from.x + (m.to.x - m.from.x) * k, y: m.from.y + (m.to.y - m.from.y) * k }));
         t.partial = true;
         break;
       }
@@ -599,7 +643,8 @@ export class App extends Emitter<AppEvents> {
     if (!this.driver.caps.sew) return this.toast('This connection is listen-only: it shows the needle but cannot sew', 'warn');
     if (this.machine.state === 'paused') return this.driver.resume();
     if (this.machine.state !== 'idle') return this.toast('Machine is busy', 'warn');
-    const job = buildJob(pass, this.settings, this.machineMat(), this.startAt ?? undefined);
+    const pi = this.currentPass;
+    const job = buildJob(pass, this.settings, (p) => this.toMachine(p, pi), this.startAt ?? undefined);
     if (!job.ops.length) return this.toast('This pass has nothing left to sew', 'warn');
     this.activeJob = job;
     this.jobStitched = 0;
@@ -662,7 +707,7 @@ export class App extends Emitter<AppEvents> {
     const pass = this.plan.passes[this.currentPass];
     if (!pass || !this.driver) return;
     const p = this.startAt?.point ?? pass.paths[0]?.[0];
-    if (p) this.driver.moveTo(apply(this.machineMat(), p));
+    if (p) this.driver.moveTo(this.toMachine(p));
   }
 
   /** Point captured from the needle position, for ditch / boundary tools. */
@@ -699,10 +744,10 @@ export class App extends Emitter<AppEvents> {
 
   /** The handle button was pressed: mark a point with whichever tool is waiting for one. */
   handleButton() {
-    if (this.tool === 'rowCorners' || this.tool === 'ditch' || this.tool === 'boundary') return this.captureNeedlePoint();
+    if (this.tool === 'rowCorners' || POINT_TOOLS.includes(this.tool)) return this.captureNeedlePoint();
     if (this.align.a.quilt && !this.align.a.machine) return this.captureAlignMachine('a');
     if (this.align.b.quilt && !this.align.b.machine) return this.captureAlignMachine('b');
-    this.toast('Handle button pressed. Choose “Mark row corners”, Boundary or Ditch line first, then press it at each point.', 'info');
+    this.toast('Handle button pressed. Choose “Mark row corners”, Custom area, Baste line, Boundary or Ditch line first, then press it at each point.', 'info');
   }
 
   learnHandle(on = true) {
@@ -724,9 +769,9 @@ export class App extends Emitter<AppEvents> {
   startRowMarking(row: number) {
     if (!this.rowsElement) {
       // row by row replaces the whole-quilt layouts; hide them so the picture shows what will be sewn
-      const hidden = this.project.elements.filter((e) => e.visible);
+      const hidden = this.project.elements.filter((e) => e.visible && e.type === 'e2e');
       this.addElement('rows', () => hidden.forEach((e) => (e.visible = false)));
-      if (hidden.length) this.toast(`Hid ${hidden.length} other layer${hidden.length > 1 ? 's' : ''}: row by row sews only its own rows.`, 'info');
+      if (hidden.length) this.toast('Hid the edge-to-edge layer: the rows take its place.', 'info');
     }
     const el = this.rowsElement!;
     if (row > 0 && !el.params.marks[0]) row = 0;
@@ -741,20 +786,10 @@ export class App extends Emitter<AppEvents> {
     );
   }
 
-  /** Machine → quilt transform used while marking a row that may not exist yet. */
-  rowMarkMat(row: number): Mat {
-    if (this.rows?.rows[row]) return this.machineMat(row);
-    if (this.rows) {
-      const last = this.rows.rows[this.rows.rows.length - 1];
-      return translate(this.rows.origin.x, this.rows.origin.y - (last.top + last.height));
-    }
-    return translate(this.settings.quiltOffsetX, this.settings.fieldOffsetY);
-  }
-
   /** Corner clicked on the screen (quilt coordinates). */
   addRowCornerAtScreen(q: Vec) {
     if (!this.rowMark) return;
-    this.addRowCorner(apply(this.rowMarkMat(this.rowMark.row), q));
+    this.addRowCorner(this.toMachine(q, this.rowMark.row));
   }
 
   addRowCorner(machinePt: Vec) {
@@ -784,7 +819,7 @@ export class App extends Emitter<AppEvents> {
     while (marks.length < m.row) marks.push(null);
     marks[m.row] = quad;
     el.params.marks = marks;
-    if (m.row === 0) this.project.quilt.width = Math.round(quadWidth(quad) * 4) / 4;
+    if (m.row === 0) this.project.quilt.width = Math.round(quadWidth(quad) * 100) / 100;
     this.rowMark = null;
     beep('done');
     this.alignments.delete(m.row);
@@ -873,6 +908,7 @@ export class App extends Emitter<AppEvents> {
   }
   applyAlignment() {
     const { a, b } = this.align;
+    if (this.rows) return this.toast('In row by row, mark this row’s four corners again instead; the row is fitted to them.', 'info');
     if (!a.quilt || !a.machine) return this.toast('Set point A on screen and capture it with the needle', 'warn');
     let m: Mat;
     if (b.quilt && b.machine) m = rigidFromTwoPoints(a.quilt, b.quilt, a.machine, b.machine);
