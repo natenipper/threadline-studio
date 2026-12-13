@@ -1155,21 +1155,6 @@ canvas[data-tool='alignPick'] {
     display: none;
   }
 }
-@media (max-width: 860px) {
-  .shell,
-  .shell.sewing {
-    grid-template-columns: 1fr;
-    grid-template-rows: 52px 45vh 1fr 30px;
-    grid-template-areas: 'top' 'stage' 'right' 'status';
-  }
-  .left {
-    display: none;
-  }
-  .brand em {
-    display: none;
-  }
-}
-
 /* row by row */
 .btn.wide {
   width: 100%;
@@ -1302,3 +1287,82 @@ canvas[data-tool='alignPick'] {
 .dropping { outline: 2px dashed var(--accent, #8b5cf6); outline-offset: -6px; }
 .skipped { margin: 4px 0 8px; }
 .skipped ul { margin: 4px 0 0; padding-left: 18px; max-height: 140px; overflow: auto; }
+
+/* Phones and narrow tablets: everything in one scrolling column. */
+@media (max-width: 860px) {
+  html,
+  body {
+    height: auto;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .shell,
+  .shell.sewing {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 52px 58vh auto auto 30px;
+    grid-template-areas: 'top' 'stage' 'left' 'right' 'status';
+    height: auto;
+    min-height: 100dvh;
+  }
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    overflow-x: auto;
+    gap: 8px;
+    padding: 0 8px;
+  }
+  .topbar > * {
+    flex: none;
+  }
+  .brand > span:last-child,
+  .proj-name {
+    display: none;
+  }
+  .mode-switch {
+    margin-left: 0;
+  }
+  .mode-switch button {
+    padding: 6px 10px;
+    min-height: 36px;
+  }
+  .left,
+  .shell.sewing .left {
+    display: flex;
+    border-right: 0;
+    border-top: 1px solid var(--line);
+  }
+  .shell.sewing .left {
+    display: none;
+  }
+  .right {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .panel-body {
+    overflow: visible;
+    padding-bottom: 16px;
+  }
+  .toolbar,
+  .studio-view .studio-tools {
+    max-width: calc(100% - 16px);
+    overflow-x: auto;
+    bottom: 10px;
+  }
+  .toolbar > * {
+    flex: none;
+  }
+  .statusbar {
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .shell.studio-open > .studio-view {
+    grid-row: 2 / 5;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 58vh auto auto;
+  }
+  .studio-view > .stage { grid-column: 1; grid-row: 1; }
+  .studio-view > .right { grid-column: 1; grid-row: 2; border-left: 0; }
+  .studio-view > .left { grid-column: 1; grid-row: 3; border-right: 0; }
+}
+

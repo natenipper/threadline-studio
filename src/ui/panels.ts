@@ -348,12 +348,24 @@ export function renderLibrary(app: App, root: HTMLElement) {
         )
       : null,
     libFilter === 'Imported' && imported.length
-      ? btn(`Remove all ${imported.length} imported`, () => {
-          if (confirm(`Remove all ${imported.length} imported patterns from My designs? Quilts that use them keep their own copy.`)) {
-            for (const p of imported) app.deleteUserPattern(p.id);
+      ? (() => {
+          // Press twice to confirm (no pop-up dialogs: they are blocked in some viewers).
+          let armed = false;
+          const b: HTMLButtonElement = btn(`Remove all ${imported.length} imported`, () => {
+            if (!armed) {
+              armed = true;
+              b.lastChild!.textContent = 'Press again to remove them all (quilts keep their copy)';
+              setTimeout(() => {
+                armed = false;
+                b.lastChild!.textContent = `Remove all ${imported.length} imported`;
+              }, 4000);
+              return;
+            }
             libFilter = 'All';
-          }
-        }, { icon: 'trash' })
+            for (const p of imported) app.deleteUserPattern(p.id);
+          }, { icon: 'trash' }) as HTMLButtonElement;
+          return b;
+        })()
       : null,
     grid,
   );
