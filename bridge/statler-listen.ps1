@@ -151,6 +151,21 @@ function Handle-Message($client, [string]$json) {
   }
 }
 
+# ---------------------------------------------------------------- console safety
+# Windows freezes a console program while text in its window is selected
+# ("QuickEdit" mode), which would freeze the position updates if someone
+# clicks in this window. Turn that off for this window.
+try {
+  $k = Add-Type -PassThru -Name ConsoleMode -Namespace Threadline -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int h);
+[DllImport("kernel32.dll")] public static extern bool GetConsoleMode(IntPtr h, out uint m);
+[DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr h, uint m);
+'@
+  $hIn = $k::GetStdHandle(-10)
+  $mode = [uint32]0
+  if ($k::GetConsoleMode($hIn, [ref]$mode)) { [void]$k::SetConsoleMode($hIn, (($mode -band (-bnot 0x40)) -bor 0x80)) }
+} catch { }
+
 # ---------------------------------------------------------------- main loop
 
 $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Any, $Port)
@@ -158,6 +173,7 @@ $listener.Start()
 $clients = New-Object System.Collections.ArrayList
 $ctl = $null
 $lastErr = ''
+$nextTitle = [DateTime]::UtcNow
 
 # This computer's own addresses on other networks (Wi-Fi etc.), for the laptop to connect to
 $ips = @()
@@ -197,6 +213,11 @@ try {
       $v = Read-Position $ctl
       $x = $SignX * $v[0] / $CountsPerInchX
       $y = $SignY * $v[1] / $CountsPerInchY
+      if ([DateTime]::UtcNow -gt $nextTitle) {
+        # live readout in the window title, handy for checking the helper is working
+        $Host.UI.RawUI.WindowTitle = [string]::Format($inv, 'Statler listen-only  X {0:0.00}"  Y {1:0.00}"  ({2} connected)', $x, $y, $clients.Count)
+        $nextTitle = [DateTime]::UtcNow.AddMilliseconds(300)
+      }
       $status = [string]::Format($inv, '{{"type":"status","state":"idle","x":{0:0.####},"y":{1:0.####},"needleDown":false,"stitching":false,"message":"Listen-only: live needle position"}}', $x, $y)
     } catch {
       $err = $_.Exception.Message

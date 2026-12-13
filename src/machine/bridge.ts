@@ -33,6 +33,8 @@ export class BridgeDriver extends MachineDriver {
   label = 'Network bridge';
   caps: DriverCapabilities = { sew: true, jog: true, moveTo: true, needle: true, handPosition: true, speedOverride: true };
   private ws: WebSocket | null = null;
+  private lastStatus = 0;
+  private watchdog: ReturnType<typeof setInterval> | null = null;
 
   constructor(public url: string) {
     super();
@@ -60,7 +62,11 @@ export class BridgeDriver extends MachineDriver {
         this.setStatus({ state: 'disconnected', message: 'Could not reach the bridge' });
         reject(new Error('Could not reach the bridge'));
       };
-      ws.onclose = () => this.setStatus({ state: 'disconnected', message: 'Bridge connection closed', stitching: false });
+      ws.onclose = () => {
+        if (this.watchdog) clearInterval(this.watchdog);
+        this.watchdog = null;
+        this.setStatus({ state: 'disconnected', message: 'Bridge connection closed', stitching: false });
+      };
       ws.onmessage = (ev) => {
         let msg: BridgeMessage;
         try {
@@ -73,6 +79,12 @@ export class BridgeDriver extends MachineDriver {
           this.label = `Bridge: ${msg.machine}`;
           this.caps = { ...this.caps, ...msg.caps };
           this.setStatus({ state: 'idle', message: `Connected to ${msg.machine}` });
+          this.lastStatus = Date.now();
+          if (this.watchdog) clearInterval(this.watchdog);
+          this.watchdog = setInterval(() => {
+            if (Date.now() - this.lastStatus > 3000 && this.status.state !== 'disconnected')
+              this.setStatus({ state: 'error', message: 'Connected, but no position updates are arriving. Check the bridge window on the machine computer.' });
+          }, 1000);
           resolve();
         } else this.handle(msg);
       };
@@ -82,6 +94,7 @@ export class BridgeDriver extends MachineDriver {
   private handle(msg: BridgeMessage) {
     switch (msg.type) {
       case 'status':
+        this.lastStatus = Date.now();
         this.setStatus({
           state: msg.state,
           pos: { x: msg.x, y: msg.y },
@@ -110,6 +123,8 @@ export class BridgeDriver extends MachineDriver {
   }
 
   async disconnect() {
+    if (this.watchdog) clearInterval(this.watchdog);
+    this.watchdog = null;
     this.ws?.close();
     this.ws = null;
     this.setStatus({ state: 'disconnected', message: undefined });
