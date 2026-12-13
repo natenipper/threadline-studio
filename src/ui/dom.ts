@@ -74,6 +74,14 @@ const ICONS: Record<string, string> = {
   upload: 'M12 20V9m-5 5 5-5 5 5M4 4h16',
   home: 'M3 11 12 3l9 8M5 10v10h14V10',
   flag: 'M5 21V4h11l-2 4 2 4H5',
+  scribble: 'M3 17c3-7 5-7 6-3s3 3 5-2 4-5 7 0',
+  bezier: 'M4 20C4 10 20 14 20 4M2 20h4M18 4h4',
+  shapes: 'M7 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM14 14h7v7h-7zM3 21l4-7 4 7z',
+  flipH: 'M12 3v18M8 7l-5 5 5 5zM16 7l5 5-5 5z',
+  flipV: 'M3 12h18M7 8l5-5 5 5zM7 16l5 5 5-5z',
+  rotate: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
+  join: 'M4 7h6a4 4 0 0 1 4 4v2a4 4 0 0 0 4 4h2M4 17h4M16 7h4',
+  close: 'M6 6l12 12M18 6 6 18',
 };
 
 export function icon(name: string, size = 18): SVGSVGElement {

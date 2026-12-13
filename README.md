@@ -56,9 +56,11 @@ autosaved in the browser, and projects can be saved and opened as files.
 **Row by row (like Creative Studio)**
 - Mark the four corners of the first row with the needle (handle button,
   the "Mark corner" button or the M key), in any order, or click them on screen.
-- Enter the quilt length: the rest of the quilt is laid out in rows of the
-  same depth; a small leftover is folded into the last row, a big one makes
-  a short last row (pattern cut off or squashed, your choice).
+- Enter the quilt length: the rest of the quilt is laid out in rows. With
+  "Equal rows" (the default) every row is the same depth, worked out so the
+  rows exactly fill the length, with the same repeats across, so the pattern
+  looks the same in every row. Without it, a small leftover is folded into
+  the last row and a big one makes a short last row (cut off or squashed).
 - After each row, advance the quilt and mark the next row's corners: the
   pattern is fitted exactly to them, even when the row is a little crooked.
 - Repeats across, stagger, flip alternate rows, right-to-left on alternate rows.
@@ -71,13 +73,17 @@ autosaved in the browser, and projects can be saved and opened as files.
 - Borders are sewn row by row with everything else: each row sews its piece
   of both side borders (top border in row 1, bottom in the last), and the
   rows' pattern is fitted inside the border. No separate rolling for borders.
+  Where a wavy side border crosses the line between two rows, it is cut once,
+  on that line, and the next row starts again from exactly that point, so
+  the border sews as one unbroken line.
 - Custom areas: mark the outline with the needle (or on screen). Other designs
   stop at its edge (optionally running along the edge instead of tying off),
   and the area can be left empty for custom work or filled with its own
   pattern.
-- Basting: tick "Baste the quilt edges" to baste the top in row 1, the sides
-  in every row and the bottom in the last row, at its own stitches per inch,
-  before the pattern. Or mark a baste line anywhere with the needle.
+- Basting (once, at the start of the quilt, before the first row): mark the
+  two ends of a straight run with the needle, sew it at its own stitches per
+  inch, then keep going from where it ended: across the top, down the right
+  side (rolling as you go), across the bottom and back up the left.
 
 **Design**
 - Edge-to-edge (pantograph) rows: repeat width and row height, nesting
@@ -92,7 +98,23 @@ autosaved in the browser, and projects can be saved and opened as files.
 - Freehand drawing and stitch-in-the-ditch lines.
 - Custom sewing boundary (draw it, or trace it with the needle) for
   odd-shaped quilts or quilting one area.
-- 23 built-in patterns, plus import of **SVG, DXF and PLT/HPGL** files.
+- 23 built-in patterns, plus import of **QLI** (unlocked Statler/Galil
+  pattern files), **SVG, DXF and PLT/HPGL** files. Locked (encrypted)
+  patterns cannot be read.
+
+**Pattern Studio** (third button at the top)
+- Draw your own patterns: pen tool (click for corners, drag for curves),
+  freehand (smoothed into editable curves), and a library of parts
+  (loops, curls, hearts, leaves, petals, stars, pebbles, scallops,
+  feathers, vines and more) that you drop in, reshape and connect.
+- Edit points: drag points and curve handles, double-click a line to add a
+  point, double-click a point to switch curve/corner, box select, flip,
+  rotate, scale, duplicate, reverse, join.
+- Edge-to-edge check: shows the neighbouring repeats, checks that the design
+  is one continuous line from the left edge to the right edge, and fixes it
+  ("Join all lines", "Ends to edges").
+- Edit a copy of any pattern, save to "My designs", or save and use it in
+  the quilt straight away.
 - Unlimited undo/redo, layers with sewing order, light and dark themes.
 
 **Plan**
@@ -138,9 +160,11 @@ src/core/geometry.ts   transforms, clipping, simplification, alignment maths
 src/core/patterns.ts   built-in pattern library
 src/core/layout.ts     edge-to-edge, blocks, borders, motifs, knockouts
 src/core/planner.ts    passes, ordering, estimates, machine jobs
-src/core/importers.ts  SVG / DXF / HPGL
+src/core/importers.ts  QLI / SVG / DXF / HPGL
+src/core/rows.ts       row-by-row layout and mapping
+src/core/shapes.ts     Bézier shapes and parts for the Pattern Studio
 src/machine/           driver interface, simulator, USB G-code, network bridge
 src/app.ts             application state, undo, sewing session
-src/ui/                canvas renderer and panels
+src/ui/                canvas renderer, panels, Pattern Studio
 bridge/mock-bridge.mjs reference bridge implementation
 ```

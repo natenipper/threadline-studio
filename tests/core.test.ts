@@ -437,3 +437,47 @@ describe('QLI (Statler) import', () => {
     expect(() => parseQLI('\u0013\u00a7 binary')).toThrow(/locked/);
   });
 });
+
+import { PARTS, checkE2E, designToPattern, flattenShape, joinAll, patternToDesign, snapEnds, splitSegment, Design } from '../src/core/shapes';
+
+describe('pattern studio shapes', () => {
+  it('every part builds clean, in-box shapes', () => {
+    for (const part of PARTS) {
+      const shapes = part.make();
+      expect(shapes.length, part.id).toBeGreaterThan(0);
+      for (const s of shapes) {
+        for (const p of flattenShape(s)) {
+          expect(Number.isFinite(p.x) && Number.isFinite(p.y), part.id).toBe(true);
+          expect(p.x).toBeGreaterThan(-0.2);
+          expect(p.x).toBeLessThan(1.2);
+        }
+      }
+    }
+  });
+
+  it('splitting a segment keeps the curve where it was', () => {
+    const s = PARTS.find((p) => p.id === 'arc')!.make()[0];
+    const before = flattenShape(s);
+    const n = s.anchors.length;
+    splitSegment(s, 0, 0.5);
+    expect(s.anchors.length).toBe(n + 1);
+    const after = flattenShape(s);
+    expect(after[0].x).toBeCloseTo(before[0].x, 6);
+    expect(after[after.length - 1].y).toBeCloseTo(before[before.length - 1].y, 6);
+  });
+
+  it('joins lines into one continuous repeat and round-trips to a pattern', () => {
+    const line = (x0: number, x1: number) => ({ anchors: [{ p: { x: x0, y: 2 }, smooth: false }, { p: { x: x1, y: 2.2 }, smooth: false }], closed: false });
+    const d: Design = { width: 10, height: 4, kind: 'e2e', shapes: [line(6, 9.8), line(0.3, 5)] };
+    expect(checkE2E(d).length).toBeGreaterThan(0);
+    d.shapes = joinAll(d.shapes, { x: 0, y: 2 });
+    expect(d.shapes.length).toBe(1);
+    snapEnds(d);
+    expect(checkE2E(d)).toEqual([]);
+    const pat = designToPattern(d, 'my-test', 'Test');
+    expect(pat.paths.length).toBe(1);
+    expect(pat.paths[0][0].x).toBeCloseTo(0, 6);
+    expect(pat.paths[0][pat.paths[0].length - 1].x).toBeCloseTo(1, 6);
+    expect(patternToDesign(pat).shapes.length).toBe(1);
+  });
+});

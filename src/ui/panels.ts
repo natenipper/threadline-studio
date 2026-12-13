@@ -334,7 +334,8 @@ function patternCard(app: App, p: Pattern, on: boolean) {
           if (sel && 'patternId' in sel.params) {
             const params = sel.params;
             edit(app, 'pat' + sel.id + p.id, () => (params.patternId = p.id), 'library');
-          } else
+          } else if (app.rowsElement) app.usePattern(p.id);
+          else
             app.addElement(p.use === 'block' ? 'block' : 'e2e', (e) => {
               if ('patternId' in e.params) e.params.patternId = p.id;
               e.name = p.name;
@@ -345,7 +346,10 @@ function patternCard(app: App, p: Pattern, on: boolean) {
       h('span', { class: 'pname' }, p.name),
       h('span', { class: 'pcat' }, p.category),
     ),
-    p.builtIn ? null : iconBtn('trash', 'Remove imported pattern', () => app.removeCustomPattern(p.id)),
+    iconBtn('pen', p.design && app.userPatterns.some((u) => u.id === p.id) ? 'Edit in Pattern Studio' : 'Edit a copy in Pattern Studio', () => app.openStudio(p)),
+    p.builtIn
+      ? null
+      : iconBtn('trash', 'Remove pattern', () => (app.userPatterns.some((u) => u.id === p.id) ? app.deleteUserPattern(p.id) : app.removeCustomPattern(p.id))),
   );
 }
 

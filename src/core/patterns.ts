@@ -18,6 +18,8 @@ export interface Pattern {
   builtIn?: boolean;
   /** Free-text origin, e.g. the imported file name. */
   source?: string;
+  /** Editable curves, for patterns made or edited in the Pattern Studio. */
+  design?: import('./shapes').Design;
 }
 
 const TAU = Math.PI * 2;

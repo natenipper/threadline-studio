@@ -8,6 +8,7 @@ import { SimulatorDriver } from './machine/simulator';
 import { clear, download, fmt, h, icon, pickFile } from './ui/dom';
 import { getJogSize, renderInspector, renderLayers, renderLibrary, renderMachine, renderQuilt, renderSew, updateSewLive } from './ui/panels';
 import { Renderer } from './ui/renderer';
+import { Studio } from './ui/studio';
 
 const app = new App();
 document.documentElement.dataset.theme = app.settings.theme;
@@ -37,6 +38,24 @@ const root = h(
   status,
 );
 document.getElementById('app')!.replaceWith(root);
+
+// Pattern Studio: a third mode for drawing your own patterns
+let studioOpen = false;
+const studio = new Studio(app, () => setStudio(false));
+studio.el.classList.add('studio-view');
+root.insertBefore(studio.el, status);
+function setStudio(on: boolean, p?: import('./core/patterns').Pattern) {
+  studioOpen = on;
+  root.classList.toggle('studio-open', on);
+  if (on) studio.open(p);
+  renderAll();
+  if (!on)
+    requestAnimationFrame(() => {
+      renderer.resize();
+      fit();
+    });
+}
+app.on('studio', ({ pattern }) => setStudio(true, pattern));
 document.body.appendChild(toasts);
 
 const renderer = new Renderer(canvas, app);
@@ -53,8 +72,9 @@ function renderTopbar() {
     h(
       'div',
       { class: 'mode-switch' },
-      h('button', { class: app.mode === 'design' ? 'on' : '', onclick: () => setMode('design') }, icon('pen', 16), 'Design'),
-      h('button', { class: app.mode === 'sew' ? 'on' : '', onclick: () => setMode('sew') }, icon('play', 16), 'Sew'),
+      h('button', { class: app.mode === 'design' && !studioOpen ? 'on' : '', onclick: () => setMode('design') }, icon('pen', 16), 'Design'),
+      h('button', { class: app.mode === 'sew' && !studioOpen ? 'on' : '', onclick: () => setMode('sew') }, icon('play', 16), 'Sew'),
+      h('button', { class: studioOpen ? 'on' : '', onclick: () => !studioOpen && setStudio(true), title: 'Draw your own patterns' }, icon('bezier', 16), 'Pattern Studio'),
     ),
     h('div', { class: 'spacer' }),
     h(
@@ -96,6 +116,10 @@ function tbBtn(ic: string, title: string, fn: () => void, disabled = false) {
 }
 
 function setMode(m: 'design' | 'sew') {
+  if (studioOpen) {
+    studioOpen = false;
+    root.classList.remove('studio-open');
+  }
   app.setMode(m);
   root.classList.toggle('sewing', m === 'sew');
   renderAll();
@@ -444,6 +468,7 @@ const typing = () => {
 };
 
 window.addEventListener('keydown', (e) => {
+  if (studioOpen) return; // the studio handles its own keys
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'z') {
     if (typing()) return;

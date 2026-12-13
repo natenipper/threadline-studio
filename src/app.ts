@@ -89,11 +89,13 @@ type AppEvents = {
   tool: null;
   settings: null;
   toast: { text: string; kind?: 'info' | 'ok' | 'warn' | 'error' };
+  studio: { pattern?: Pattern };
   redraw: null;
 };
 
 const PROJECT_KEY = 'threadline.project';
 const SETTINGS_KEY = 'threadline.settings';
+const PATTERNS_KEY = 'threadline.patterns';
 
 export class App extends Emitter<AppEvents> {
   project: Project;
@@ -103,7 +105,7 @@ export class App extends Emitter<AppEvents> {
   selectedId: string | null = null;
   view: View = { scale: 8, ox: 40, oy: 40 };
 
-  lookup: PatternLookup;
+  lookup!: PatternLookup;
   private layout = new LayoutCache();
   paths = new Map<string, Polyline[]>();
   plan!: Plan;
@@ -148,7 +150,7 @@ export class App extends Emitter<AppEvents> {
     super();
     this.project = this.loadProject();
     this.settings = { ...DEFAULT_APP_SETTINGS, ...this.loadJSON(SETTINGS_KEY) };
-    this.lookup = makeLookup(this.project.customPatterns);
+    this.refreshLookup();
     this.recompute();
     this.currentPass = this.firstOpenPass();
   }
@@ -235,7 +237,7 @@ export class App extends Emitter<AppEvents> {
       this.alignments.clear();
       this.startAt = null;
     }
-    this.lookup = makeLookup(p.customPatterns);
+    this.refreshLookup();
     if (this.selectedId && !p.elements.some((e) => e.id === this.selectedId)) this.selectedId = null;
     this.changed();
     this.currentPass = Math.min(this.currentPass, Math.max(0, this.plan.passes.length - 1));
@@ -368,19 +370,75 @@ export class App extends Emitter<AppEvents> {
   addCustomPattern(p: Pattern) {
     this.checkpoint();
     this.project.customPatterns.push(p);
-    this.lookup = makeLookup(this.project.customPatterns);
+    this.refreshLookup();
     this.changed();
   }
 
   removeCustomPattern(id: string) {
     this.checkpoint();
     this.project.customPatterns = this.project.customPatterns.filter((p) => p.id !== id);
-    this.lookup = makeLookup(this.project.customPatterns);
+    this.refreshLookup();
     this.changed();
   }
 
   get allPatterns(): Pattern[] {
-    return [...BUILT_IN_PATTERNS, ...this.project.customPatterns];
+    const seen = new Set<string>();
+    return [...BUILT_IN_PATTERNS, ...this.userPatterns, ...this.project.customPatterns].filter((p) => !seen.has(p.id) && !!seen.add(p.id));
+  }
+
+  /** Patterns in "My designs", kept across quilts in this browser. */
+  userPatterns: Pattern[] = this.loadUserPatterns();
+  private loadUserPatterns(): Pattern[] {
+    try {
+      const v = JSON.parse(localStorage.getItem(PATTERNS_KEY) ?? '[]');
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  }
+  refreshLookup() {
+    this.lookup = makeLookup([...(this.userPatterns ?? []), ...this.project.customPatterns]);
+    this.layout = new LayoutCache(); // a pattern may have changed under the same id
+  }
+
+  /** Save a pattern from the Pattern Studio to My designs (and to this quilt, so its file carries it). */
+  saveUserPattern(p: Pattern) {
+    const up = (list: Pattern[]) => {
+      const i = list.findIndex((x) => x.id === p.id);
+      if (i >= 0) list[i] = p;
+      else list.push(p);
+    };
+    up(this.userPatterns);
+    try {
+      localStorage.setItem(PATTERNS_KEY, JSON.stringify(this.userPatterns));
+    } catch {
+      this.toast('Could not save to My designs (storage full?)', 'warn');
+    }
+    this.checkpoint();
+    up(this.project.customPatterns);
+    this.refreshLookup();
+    this.changed();
+  }
+  deleteUserPattern(id: string) {
+    this.userPatterns = this.userPatterns.filter((p) => p.id !== id);
+    localStorage.setItem(PATTERNS_KEY, JSON.stringify(this.userPatterns));
+    this.refreshLookup();
+    this.changed();
+  }
+
+  /** Open the Pattern Studio, optionally editing (a copy of) a pattern. */
+  openStudio(pattern?: Pattern) {
+    this.emit('studio', { pattern });
+  }
+
+  /** Use a pattern for the row-by-row rows (or the selected layer that takes a pattern). */
+  usePattern(id: string) {
+    const el = this.selected && 'patternId' in this.selected.params ? this.selected : this.rowsElement;
+    if (!el || !('patternId' in el.params)) return this.toast('Select a layer to put the pattern on', 'warn');
+    this.checkpoint();
+    el.params.patternId = id;
+    this.changed();
+    this.toast(`Using it in “${el.name}”`, 'ok');
   }
 
   hitElement(p: Vec, tolerance: number): Element | null {
