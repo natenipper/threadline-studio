@@ -482,12 +482,12 @@ describe('pattern studio shapes', () => {
   });
 });
 
-import { readFileSync } from 'node:fs';
 import { importMany } from '../src/core/bulkimport';
 
 describe('bulk import', () => {
   it('reads a zip bundle: one pattern per design, best format first, nested zips, skips the rest', async () => {
-    const data = new Uint8Array(readFileSync(new URL('./bundle.zip', import.meta.url)));
+    const fs = await import('node:fs' as string); // tests run in Node; the app itself has no Node types
+    const data = new Uint8Array(fs.readFileSync(new URL('./bundle.zip', import.meta.url)));
     const res = await importMany([{ name: 'bundle.zip', data }], ['Simple Wave']);
     const names = res.patterns.map((p) => p.name).sort();
     expect(names).toEqual(['Arc Wave', 'Zig zag']);
