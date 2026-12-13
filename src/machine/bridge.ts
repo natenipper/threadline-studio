@@ -31,7 +31,7 @@ export type BridgeMessage =
 export class BridgeDriver extends MachineDriver {
   readonly kind = 'bridge';
   label = 'Network bridge';
-  caps: DriverCapabilities = { jog: true, moveTo: true, needle: true, handPosition: true, speedOverride: true };
+  caps: DriverCapabilities = { sew: true, jog: true, moveTo: true, needle: true, handPosition: true, speedOverride: true };
   private ws: WebSocket | null = null;
 
   constructor(public url: string) {

@@ -16,7 +16,7 @@ export interface SimOptions {
 export class SimulatorDriver extends MachineDriver {
   readonly kind = 'simulator';
   readonly label = 'Virtual longarm (simulator)';
-  readonly caps: DriverCapabilities = { jog: true, moveTo: true, needle: true, handPosition: true, speedOverride: true };
+  readonly caps: DriverCapabilities = { sew: true, jog: true, moveTo: true, needle: true, handPosition: true, speedOverride: true };
 
   opts: SimOptions;
   private timer: ReturnType<typeof setInterval> | null = null;

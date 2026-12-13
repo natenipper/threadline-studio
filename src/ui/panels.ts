@@ -811,6 +811,8 @@ export function renderSew(app: App, root: HTMLElement) {
     iconBtn('right', 'Next pass', () => app.setPass(app.currentPass + 1), app.currentPass >= app.plan.passes.length - 1 || !!app.activeJob),
   );
 
+  const caps = app.driver?.caps;
+  const canSew = !app.connected || caps?.sew !== false;
   const big = h(
     'div',
     { class: 'big-controls' },
@@ -818,9 +820,9 @@ export function renderSew(app: App, root: HTMLElement) {
       ? h('button', { class: 'big pause', onclick: () => app.pause() }, icon('pause', 28), h('span', null, 'Pause'))
       : h(
           'button',
-          { class: 'big go', onclick: () => void app.startPass(), disabled: !app.connected || !pass },
+          { class: 'big go', onclick: () => void app.startPass(), disabled: !app.connected || !pass || !canSew },
           icon('play', 28),
-          h('span', null, paused ? 'Resume' : app.startAt ? 'Sew from mark' : 'Sew pass'),
+          h('span', null, !canSew ? 'Listen-only' : paused ? 'Resume' : app.startAt ? 'Sew from mark' : 'Sew pass'),
         ),
     h('button', { class: 'big stop', onclick: () => app.stop(), disabled: !running && !paused }, icon('stop', 24), h('span', null, 'Stop')),
   );
@@ -850,18 +852,19 @@ export function renderSew(app: App, root: HTMLElement) {
     ),
   );
   const can = app.connected && !running;
+  const canJog = can && caps?.jog !== false;
   const jog = (dx: number, dy: number) => app.driver?.jog(dx * jogSize, dy * jogSize);
   const jogPad = h(
     'div',
     { class: 'jog' },
     h('span'),
-    iconBtn('up', 'Jog back (away from you)', () => jog(0, -1), !can),
+    iconBtn('up', 'Jog back (away from you)', () => jog(0, -1), !canJog),
     h('span'),
-    iconBtn('left', 'Jog left', () => jog(-1, 0), !can),
-    iconBtn('needle', st.needleDown ? 'Needle up' : 'Needle down', () => app.driver?.setNeedle(!st.needleDown), !can),
-    iconBtn('right', 'Jog right', () => jog(1, 0), !can),
+    iconBtn('left', 'Jog left', () => jog(-1, 0), !canJog),
+    iconBtn('needle', st.needleDown ? 'Needle up' : 'Needle down', () => app.driver?.setNeedle(!st.needleDown), !can || caps?.needle === false),
+    iconBtn('right', 'Jog right', () => jog(1, 0), !canJog),
     h('span'),
-    iconBtn('down', 'Jog forward (toward you)', () => jog(0, 1), !can),
+    iconBtn('down', 'Jog forward (toward you)', () => jog(0, 1), !canJog),
     h('span'),
   );
   const hq = app.headQuilt;
@@ -897,14 +900,16 @@ export function renderSew(app: App, root: HTMLElement) {
       h(
         'div',
         { class: 'btn-row' },
-        btn('Go to start', () => app.goToPassStart(), { icon: 'flag', disabled: !can }),
+        btn('Go to start', () => app.goToPassStart(), { icon: 'flag', disabled: !can || caps?.moveTo === false }),
         btn(app.tool === 'sewFrom' ? 'Click a line…' : 'Sew from here', () => app.setTool(app.tool === 'sewFrom' ? 'select' : 'sewFrom'), {
           icon: 'target',
           kind: app.tool === 'sewFrom' ? 'on' : '',
           title: 'Click anywhere on this pass to restart from that point (e.g. after a thread break)',
         }),
       ),
-      h('p', { class: 'muted small' }, 'Arrow keys jog (Shift = bigger steps). With the virtual machine you can drag the head to move it like the real handles.'),
+      !canSew
+        ? h('p', { class: 'muted small' }, 'Listen-only connection: move the head by hand and watch it here. Use it to align, trace ditch lines and boundaries, or teach a design. Sewing stays in Creative Studio.')
+        : h('p', { class: 'muted small' }, 'Arrow keys jog (Shift = bigger steps). With the virtual machine you can drag the head to move it like the real handles.'),
     ),
     section(
       'Align after advancing',

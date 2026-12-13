@@ -15,6 +15,24 @@ screen next to the machine.
 > jog, sew-from-here, alignment, teach) is ready and tested against the mock
 > bridge.
 
+## Statler listen-only bridge (Windows)
+
+`bridge/statler-listen.ps1` runs on the Windows computer that is wired to a
+Gammill Statler controller (tested design: Mod G2, Galil-based, at
+`192.168.0.100` on the "Statler" network cable). It reads the needle position
+with the controller's read-only `TP` (Tell Position) query and shares it over
+the network, so Threadline Studio on a laptop shows the needle live.
+
+* It never sends any other command, and refuses all sew / jog / move requests.
+  Sewing stays in Creative Studio, which can stay connected at the same time.
+* Start it by double-clicking `bridge/start-statler-listen.bat`. The window
+  shows the address to enter in Threadline Studio (Machine → Network bridge),
+  for example `ws://192.168.4.37:8787`.
+* Scale and direction (measured by hand, about 1% accuracy; the app's
+  alignment absorbs the rest): 3540 counts/inch across (count rises to the
+  right), 3523 counts/inch front-to-back (count falls toward the quilter).
+  Override with `-CountsPerInchX`, `-CountsPerInchY`, `-SignX`, `-SignY`.
+
 ## Run it
 
 ```bash

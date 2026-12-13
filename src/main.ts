@@ -507,7 +507,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (app.mode === 'sew') {
       const k = e.shiftKey ? 4 * getJogSize() : getJogSize();
-      if (app.machine.state !== 'running') app.driver?.jog(a[0] * k, a[1] * k);
+      if (app.machine.state !== 'running' && app.driver?.caps.jog) app.driver.jog(a[0] * k, a[1] * k);
     } else if (app.selected) {
       const k = e.shiftKey ? 1 : 0.125;
       app.checkpoint();

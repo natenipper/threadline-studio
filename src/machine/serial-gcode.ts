@@ -33,7 +33,7 @@ const RX_BUFFER = 120; // GRBL has 128 bytes; keep headroom
 export class SerialGcodeDriver extends MachineDriver {
   readonly kind = 'serial-gcode';
   readonly label = 'USB serial (G-code / GRBL controller)';
-  readonly caps: DriverCapabilities = { jog: true, moveTo: true, needle: true, handPosition: true, speedOverride: true };
+  readonly caps: DriverCapabilities = { sew: true, jog: true, moveTo: true, needle: true, handPosition: true, speedOverride: true };
 
   private port: SerialPortLike | null = null;
   private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;

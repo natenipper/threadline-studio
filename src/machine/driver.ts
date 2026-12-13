@@ -23,6 +23,8 @@ export interface MachineProgress {
 }
 
 export interface DriverCapabilities {
+  /** Can run sewing jobs. False for a listen-only connection that only reports position. */
+  sew: boolean;
   jog: boolean;
   moveTo: boolean;
   needle: boolean;

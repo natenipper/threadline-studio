@@ -143,7 +143,7 @@ wss.on('connection', (ws, req) => {
     switch (m.type) {
       case 'hello':
         if (m.protocol !== PROTOCOL) send({ type: 'log', message: `Client protocol ${m.protocol}, bridge ${PROTOCOL}` });
-        send({ type: 'welcome', machine: 'Mock longarm', protocol: PROTOCOL, caps: { jog: true, moveTo: true, needle: true, handPosition: true, speedOverride: true } });
+        send({ type: 'welcome', machine: 'Mock longarm', protocol: PROTOCOL, caps: { sew: true, jog: true, moveTo: true, needle: true, handPosition: true, speedOverride: true } });
         break;
       case 'run':
         if (head.state === 'running') return send({ type: 'error', message: 'Busy' });

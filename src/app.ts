@@ -556,6 +556,7 @@ export class App extends Emitter<AppEvents> {
     const pass = this.plan.passes[this.currentPass];
     if (!this.driver || !this.connected) return this.toast('Connect to the machine first', 'warn');
     if (!pass) return this.toast('Nothing to sew — add a pattern first', 'warn');
+    if (!this.driver.caps.sew) return this.toast('This connection is listen-only: it shows the needle but cannot sew', 'warn');
     if (this.machine.state === 'paused') return this.driver.resume();
     if (this.machine.state !== 'idle') return this.toast('Machine is busy', 'warn');
     const job = buildJob(pass, this.settings, this.machineMat(), this.startAt ?? undefined);
