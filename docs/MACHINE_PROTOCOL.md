@@ -40,6 +40,7 @@ bridge in a day using `bridge/mock-bridge.mjs` as the starting point.
 { "type": "moveTo", "x": 12.5, "y": 3 }        // absolute move, needle up
 { "type": "needle", "down": true }
 { "type": "speed", "factor": 0.8 }             // 0.1 – 2 × planned speed
+{ "type": "freeMotion", "spi": 4 }              // stitch regulator on at 4 spi (basting); "spi": null = off. Only sent when the welcome caps include "freeMotion": true
 ```
 
 ### MachineJob

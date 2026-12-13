@@ -161,10 +161,16 @@ export function showModal(opts: {
     window.removeEventListener('keydown', onKey, true);
   };
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape' || e.key === 'Enter') {
+    if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
       close();
+    } else if (e.key === 'Enter') {
+      // Enter = the main button (after any field has taken its value)
+      e.preventDefault();
+      e.stopPropagation();
+      const main = opts.actions.find((a) => a.kind === 'primary') ?? opts.actions[opts.actions.length - 1];
+      setTimeout(() => (close(), main?.run?.()), 0);
     }
   };
   const back = h(

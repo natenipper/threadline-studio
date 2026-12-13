@@ -80,10 +80,9 @@ autosaved in the browser, and projects can be saved and opened as files.
   stop at its edge (optionally running along the edge instead of tying off),
   and the area can be left empty for custom work or filled with its own
   pattern.
-- Basting (once, at the start of the quilt, before the first row): mark the
-  two ends of a straight run with the needle, sew it at its own stitches per
-  inch, then keep going from where it ended: across the top, down the right
-  side (rolling as you go), across the bottom and back up the left.
+- Basting (once, at the start of the quilt, before the first row): Start
+  baste at the top of the Sew panel and guide the head by hand; the machine's
+  stitch regulator sews at the basting SPI. Stop, roll, start again.
 
 **Design**
 - Edge-to-edge (pantograph) rows: repeat width and row height, nesting
@@ -136,9 +135,9 @@ autosaved in the browser, and projects can be saved and opened as files.
 
 **Safety lock**
 - Sew stays locked until the pattern is tied to the real quilt, with no
-  override: in row by row, this row's four corners must be marked with the
-  needle (clicking them on screen is not enough); otherwise the pass must be
-  aligned. Only freehand work traced with the needle is exempt.
+  override: this row's four corners must be marked with the needle (clicking
+  them on screen is not enough). Only freehand work traced with the needle is
+  exempt.
 - Every stitch is checked to stay inside the marked corners and within the
   throat and carriage travel. If anything is missing, a message says what
   to do, with a button to do it.
@@ -147,11 +146,12 @@ autosaved in the browser, and projects can be saved and opened as files.
 - Big touch-friendly Sew / Pause / Stop, speed override.
 - Live needle position on screen, with the sewn line drawn exactly as it
   sews; per-pass and whole-quilt progress with time left.
-- Bobbin tracking that can pause the machine when the bobbin should be empty.
+- Bobbin estimate: tell it when a new bobbin goes in (full, ¾, ½ or ¼) and
+  it counts the thread sewn; press "Ran out" when a full bobbin empties and it
+  learns how much a full bobbin really holds. Optionally pauses when the
+  estimate runs out.
 - **Sew from here**: click any point to restart after a thread break.
 - Jog pad and arrow keys, needle up/down, go to start.
-- **Two-point alignment** after each advance, which also corrects a
-  crooked quilt (rotation).
 - Use the head as a stylus: capture ditch lines and boundaries point by
   point, or **teach** a freehand design by moving the head.
 - Progress is remembered, so you can pick up where you left off.

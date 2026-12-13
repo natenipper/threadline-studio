@@ -258,7 +258,7 @@ button {
 }
 .tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   border-bottom: 1px solid var(--line);
 }
 .tabs button {
@@ -1438,4 +1438,31 @@ details.fold > summary {
   cursor: pointer;
   font-weight: 600;
   color: var(--muted);
+}
+
+/* basting: one line, near the top of the Sew panel */
+.baste-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+}
+.baste-bar .field {
+  margin: 0;
+  flex: 1;
+}
+.baste-bar.on {
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #b07a2a 18%, transparent);
+}
+.bobbin-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+.studio-canvas {
+  scroll-margin-top: 60px;
 }

@@ -1,4 +1,4 @@
-import { App, DriverKind, POINT_TOOLS, Settings } from '../app';
+import { App, DriverKind, Settings } from '../app';
 import { Pattern } from '../core/patterns';
 import { formatDuration } from '../core/planner';
 import { naturalRepeats } from '../core/rows';
@@ -72,11 +72,6 @@ export function textField(label: string, value: string, onInput: (v: string) => 
   return h('label', { class: 'field' }, h('span', { class: 'field-label' }, label), h('div', { class: 'field-ctl' }, inp));
 }
 
-function colorField(label: string, value: string, onInput: (v: string) => void) {
-  const inp = h('input', { type: 'color', value }) as HTMLInputElement;
-  inp.addEventListener('input', () => onInput(inp.value));
-  return h('label', { class: 'field' }, h('span', { class: 'field-label' }, label), h('div', { class: 'field-ctl' }, inp));
-}
 
 const section = (title: string, ...kids: unknown[]) =>
   h('section', { class: 'sect' }, h('h3', null, title), ...(kids as HTMLElement[]));
@@ -188,50 +183,38 @@ export function renderLayers(app: App, root: HTMLElement) {
       ),
     ),
   );
+  const q = app.project.quilt;
   clear(
     root,
     section(
       'Add to quilt',
       h(
+        'button',
+        { class: 'btn primary wide', onclick: () => app.startRowMarking(0), title: 'Mark the four corners of row 1 with the needle' },
+        icon('layers', 16),
+        h('span', null, 'Row by row'),
+      ),
+      h(
         'div',
         { class: 'add-grid' },
-        add('e2e', 'layers', 'Continuous pantograph rows across the whole quilt'),
-        add('block', 'grid', 'A design fitted into every block'),
-        add('border', 'quilt', 'A design running around the border'),
-        add('motif', 'target', 'One design placed exactly where you want it'),
-      ),
-      h(
-        'button',
-        { class: 'btn wide', onclick: () => app.startRowMarking(0), title: 'Mark the four corners of a row with the needle, enter the quilt length, and the rest of the quilt is laid out row by row' },
-        icon('layers', 16),
-        h('span', null, 'Row by row (mark corners)'),
-      ),
-      h(
-        'button',
-        { class: 'btn wide', onclick: () => app.setTool('area'), title: 'Mark an area for custom quilting: other designs stop at its edge' },
-        icon('target', 16),
-        h('span', null, 'Custom area'),
-      ),
-      h(
-        'div',
-        { class: 'tool-hints' },
-        btnTool(app, 'draw', 'pen', 'Draw freehand'),
-        btnTool(app, 'ditch', 'ditch', 'Stitch in the ditch'),
+        add('e2e', 'layers', 'Pantograph rows across the whole quilt'),
+        add('block', 'grid', 'A design in every block'),
+        add('border', 'quilt', 'A design around the border'),
+        add('motif', 'target', 'One design placed where you want it'),
       ),
     ),
     section(
-      `Sewing order (${app.project.elements.length})`,
-      app.project.elements.length ? list : h('p', { class: 'muted' }, 'Nothing yet — add a layout above or pick a pattern in the Library.'),
+      'Sewing order',
+      app.project.elements.length ? list : h('p', { class: 'muted' }, 'Nothing yet.'),
+      q.boundary
+        ? h(
+            'div',
+            { class: 'btn-row' },
+            h('span', { class: 'muted small' }, `Custom boundary (${q.boundary.length} corners)`),
+            btn('Remove', () => edit(app, 'nob', () => (app.project.quilt.boundary = null), 'quilt'), { kind: 'ghost' }),
+          )
+        : null,
     ),
-  );
-}
-
-function btnTool(app: App, tool: 'draw' | 'ditch', ic: string, label: string) {
-  return h(
-    'button',
-    { class: 'btn ghost' + (app.tool === tool ? ' on' : ''), onclick: () => app.setTool(app.tool === tool ? 'select' : tool) },
-    icon(ic, 16),
-    h('span', null, label),
   );
 }
 
@@ -331,14 +314,6 @@ export function renderLibrary(app: App, root: HTMLElement) {
         h('button', { class: 'chip' + (c === libFilter ? ' on' : ''), onclick: () => ((libFilter = c), renderLibrary(app, root)) }, c),
       ),
     ),
-    h(
-      'p',
-      { class: 'muted small' },
-      sel && 'patternId' in sel.params
-        ? `Click a pattern to use it in “${sel.name}”.`
-        : 'Click a pattern to lay it out edge-to-edge across the quilt.',
-    ),
-    h('p', { class: 'muted small' }, 'Import or drop pattern files, folders or zip bundles here: they are kept in My designs for every quilt.'),
     lastSkipped.length
       ? h(
           'details',
@@ -449,7 +424,7 @@ let lastSkipped: { name: string; reason: string }[] = [];
 
 // ------------------------------------------------------------------ quilt
 
-const PRESETS: [string, number, number][] = [
+export const QUILT_PRESETS: [string, number, number][] = [
   ['Baby / crib', 36, 52],
   ['Throw', 50, 65],
   ['Twin', 70, 90],
@@ -457,62 +432,6 @@ const PRESETS: [string, number, number][] = [
   ['Queen', 90, 108],
   ['King', 108, 108],
 ];
-
-export function renderQuilt(app: App, root: HTMLElement) {
-  const q = app.project.quilt;
-  const qe = (k: string, fn: () => void) => edit(app, k, fn, 'quilt');
-  clear(
-    root,
-    section(
-      'Project',
-      textField('Name', app.project.name, (v) => qe('name', () => (app.project.name = v))),
-    ),
-    section(
-      'Quilt top',
-      numField('Width', q.width, (v) => qe('qw', () => (q.width = Math.max(1, v))), { min: 10, max: 140, step: 0.25, unit: 'in' }),
-      numField('Length', q.height, (v) => qe('qh', () => (q.height = Math.max(1, v))), { min: 10, max: 140, step: 0.25, unit: 'in' }),
-      h(
-        'div',
-        { class: 'chips' },
-        PRESETS.map(([n, w, l]) =>
-          h(
-            'button',
-            {
-              class: 'chip',
-              title: `${w}″ × ${l}″`,
-              onclick: () => {
-                edit(app, 'preset', () => {
-                  q.width = w;
-                  q.height = l;
-                }, 'preset');
-              },
-            },
-            n,
-          ),
-        ),
-      ),
-      colorField('Fabric', q.fabric, (v) => qe('fab', () => (q.fabric = v))),
-      colorField('Thread', app.settings.threadColor, (v) => app.saveSettings({ threadColor: v })),
-    ),
-    section(
-      'Sewing boundary',
-      h(
-        'p',
-        { class: 'muted small' },
-        q.boundary
-          ? `Custom boundary with ${q.boundary.length} corners. Edge-to-edge rows are clipped to it.`
-          : 'Rows are clipped to the quilt edges (plus overhang). Set a custom shape for odd-shaped quilts or to quilt only one area.',
-      ),
-      h(
-        'div',
-        { class: 'btn-row' },
-        btn('Draw on screen', () => app.setTool('boundary'), { icon: 'boundary' }),
-        btn('Use edges', () => edit(app, 'nob', () => (app.project.quilt.boundary = null), 'quilt'), { disabled: !q.boundary }),
-      ),
-      h('p', { class: 'muted small' }, 'Tip: with the machine connected, move the needle to each corner and press “Add needle point” to trace the real quilt.'),
-    ),
-  );
-}
 
 // ------------------------------------------------------------------ machine settings
 
@@ -549,19 +468,8 @@ export function renderMachine(app: App, root: HTMLElement) {
       s.driver === 'simulator'
         ? numField('Preview speed-up', s.simTimeScale, (v) => set({ simTimeScale: v }), { min: 1, max: 40, step: 1, unit: '×' })
         : null,
-      h(
-        'div',
-        { class: 'btn-row' },
-        app.connected
-          ? btn('Disconnect', () => void app.disconnect(), { icon: 'plug' })
-          : btn('Connect', () => void app.connect(), { icon: 'plug', kind: 'primary' }),
-      ),
-      h(
-        'p',
-        { class: 'muted small' },
-        'Gammill’s Statler controller protocol is not publicly documented. Real-time control of a Statler / Ascend head goes through the network bridge: a small helper program on the machine computer that speaks the open protocol in docs/MACHINE_PROTOCOL.md.',
-      ),
     ),
+    handleSection(app),
     section(
       'Machine geometry',
       numField('Sewing depth (throat)', s.throatDepth, (v) => set({ throatDepth: Math.max(1, v) }), { min: 6, max: 30, step: 0.25, unit: 'in', hint: 'Front-to-back distance the head can sew before the quilt must be advanced' }),
@@ -581,7 +489,7 @@ export function renderMachine(app: App, root: HTMLElement) {
     ),
     section(
       'Thread & bobbin',
-      numField('Bobbin capacity', s.bobbinYards, (v) => set({ bobbinYards: v }), { min: 20, max: 300, step: 5, unit: 'yd' }),
+      numField('Full bobbin holds', s.bobbinYards, (v) => set({ bobbinYards: v }), { min: 20, max: 300, step: 5, unit: 'yd', hint: 'Learned automatically when a full bobbin runs out and you press “Ran out”' }),
       numField('Thread per inch sewn', s.threadFactor, (v) => set({ threadFactor: v }), { min: 1, max: 1.6, step: 0.01, unit: '×' }),
       checkField('Pause when the bobbin estimate runs out', s.pauseOnBobbinEmpty, (v) => set({ pauseOnBobbinEmpty: v })),
       numField('Time per quilt advance', s.advanceSeconds, (v) => set({ advanceSeconds: v }), { min: 0, max: 600, step: 10, unit: 's' }),
@@ -600,24 +508,6 @@ export function renderInspector(app: App, root: HTMLElement) {
       h('div', { class: 'insp-head' }, h('h2', null, 'Quilt plan')),
       planSummary(app),
       p.warnings.length ? section('Check', ...p.warnings.map((w) => h('p', { class: 'warn small' }, w))) : null,
-      section(
-        'Passes',
-        h('p', { class: 'muted small' }, 'The design is split into fields the head can reach. Between passes the quilt is advanced.'),
-        h(
-          'ol',
-          { class: 'pass-list' },
-          p.passes.map((ps) =>
-            h(
-              'li',
-              null,
-              h('b', null, `Pass ${ps.index + 1}`),
-              h('span', null, ps.index ? `advance ${fmt(ps.advanceBefore)}″` : 'start'),
-              h('span', { class: 'muted' }, `${fmt(ps.stitchLength / 36, 1)} yd`),
-            ),
-          ),
-        ),
-      ),
-      h('p', { class: 'muted small center' }, 'Select a layer to edit it.'),
     );
     return;
   }
@@ -813,11 +703,9 @@ export function renderInspector(app: App, root: HTMLElement) {
               rerender();
             }),
           ),
-          h('p', { class: 'muted small' }, 'Tip: drag the motif on the quilt to move it.'),
         ),
         section(
           'Knock out background',
-          h('p', { class: 'muted small' }, 'Other designs stop around this motif instead of stitching over it.'),
           selectField('Shape', p.knockout ?? 'none', [
             ['none', 'Off — stitch over it'],
             ['oval', 'Oval'],
@@ -845,7 +733,6 @@ export function renderInspector(app: App, root: HTMLElement) {
       body = [
         section(
           'Custom area',
-          h('p', { class: 'muted small' }, 'Other designs (rows, borders, blocks) stop at the edge of this area, so you can quilt it your own way.'),
           selectField<'keepout' | 'fill'>('Inside the area', p.mode, [
             ['keepout', 'Leave empty (custom quilting)'],
             ['fill', 'Fill with a pattern'],
@@ -872,7 +759,7 @@ export function renderInspector(app: App, root: HTMLElement) {
       body = [
         section(
           'Freehand line',
-          h('p', { class: 'muted small' }, `${p.paths.length} line(s), ${pts} points, origin: ${p.origin}. Drag it on the quilt to move it.`),
+          h('p', { class: 'muted small' }, `${p.paths.length} line(s), ${pts} points`),
           h(
             'div',
             { class: 'btn-row' },
@@ -952,7 +839,9 @@ export function renderSew(app: App, root: HTMLElement) {
   const canSew = !app.connected || caps?.sew !== false;
   // safety gate: what must happen before this pass can start (checked again when Sew is pressed)
   const gate = pass && !running && !paused ? app.sewProblems(app.currentPass) : [];
-  const gateBox = gate.length
+  // in row by row the Row by row section above already says to mark the corners
+  const sayGate = gate.length && !(app.rowsElement && !app.rowsElement.params.marks[app.currentPass]);
+  const gateBox = sayGate
     ? h(
         'div',
         { class: 'sew-gate' },
@@ -979,7 +868,7 @@ export function renderSew(app: App, root: HTMLElement) {
           h(
             'span',
             null,
-            !canSew ? 'Listen-only' : paused ? 'Resume' : gate.length ? (app.rowsElement ? 'Mark corners first' : 'Align first') : app.startAt ? 'Sew from mark' : `Sew ${rowWord} ${app.currentPass + 1}`,
+            !canSew ? 'Listen-only' : paused ? 'Resume' : gate.length ? 'Mark corners first' : app.startAt ? 'Sew from mark' : `Sew ${rowWord} ${app.currentPass + 1}`,
           ),
         ),
     h('button', { class: 'big stop', onclick: () => app.stop(), disabled: !running && !paused }, icon('stop', 24), h('span', null, 'Stop')),
@@ -996,10 +885,22 @@ export function renderSew(app: App, root: HTMLElement) {
   const progress = h(
     'div',
     { class: 'progress-block' },
-    bar('This pass', jobPct, app.activeJob ? `${fmt(app.jobStitched / 36, 1)} / ${fmt(app.activeJob.stitchLength / 36, 1)} yd` : '—'),
+    bar(app.rowsElement ? 'This row' : 'This pass', jobPct, app.activeJob ? `${fmt(app.jobStitched / 36, 1)} / ${fmt(app.activeJob.stitchLength / 36, 1)} yd` : '—'),
     bar('Whole quilt', totalPct, `${formatDuration(remainingSec)} left`),
-    bar('Bobbin', bobPct, `${fmt(Math.max(0, app.bobbinRemaining) / 36, 0)} yd left`, bobPct < 0.1 ? 'low' : ''),
-    h('div', { class: 'btn-row' }, btn('Bobbin changed', () => app.bobbinChanged(), { icon: 'bobbin' })),
+    bar('Bobbin (estimate)', bobPct, `${fmt(Math.max(0, app.bobbinRemaining) / 36, 0)} yd left`, bobPct < 0.1 ? 'low' : ''),
+    h(
+      'div',
+      { class: 'bobbin-row' },
+      h('span', { class: 'muted small' }, 'New bobbin'),
+      h(
+        'div',
+        { class: 'seg' },
+        ([[1, 'Full'], [0.75, '¾'], [0.5, '½'], [0.25, '¼']] as [number, string][]).map(([f, l]) =>
+          h('button', { onclick: () => app.newBobbin(f), title: f === 1 ? 'A full bobbin went in' : `A bobbin about ${l} full went in` }, l),
+        ),
+      ),
+      btn('Ran out', () => app.bobbinRanOut(), { kind: 'ghost', title: 'The bobbin just ran out: if it went in full, Threadline learns how much a full bobbin holds' }),
+    ),
   );
 
   const jogStep = h(
@@ -1027,19 +928,10 @@ export function renderSew(app: App, root: HTMLElement) {
   );
   const hq = app.headQuilt;
 
-  const a = app.align;
-  const alignRow = (k: 'a' | 'b') =>
-    h(
-      'div',
-      { class: 'align-row' },
-      h('b', null, k.toUpperCase()),
-      btn(a[k].quilt ? 'Picked ✓' : 'Pick on screen', () => app.beginAlignPick(k), { kind: a[k].quilt ? 'ok' : '' }),
-      btn(a[k].machine ? 'Captured ✓' : 'Capture needle', () => app.captureAlignMachine(k), { disabled: !app.connected, kind: a[k].machine ? 'ok' : '' }),
-    );
-
   clear(
     root,
     connBox,
+    basteSection(app, canSew),
     passNav,
     // marking the row comes first: it is the first thing to do for every row
     app.rowsElement || app.rowMark ? h('div', { class: 'rows-sew' }, ...rowsPanel(app, () => renderSew(app, root), true)) : null,
@@ -1060,77 +952,17 @@ export function renderSew(app: App, root: HTMLElement) {
       jogPad,
       h(
         'div',
-        { class: 'btn-row' },
+        { class: 'btn-row wrap' },
         btn('Go to start', () => app.goToPassStart(), { icon: 'flag', disabled: !can || caps?.moveTo === false }),
         btn(app.tool === 'sewFrom' ? 'Click a line…' : 'Sew from here', () => app.setTool(app.tool === 'sewFrom' ? 'select' : 'sewFrom'), {
           icon: 'target',
           kind: app.tool === 'sewFrom' ? 'on' : '',
-          title: 'Click anywhere on this pass to restart from that point (e.g. after a thread break)',
+          title: 'Restart from a point on this row, e.g. after a thread break',
         }),
-      ),
-      !canSew
-        ? h('p', { class: 'muted small' }, 'Listen-only connection: move the head by hand and watch it here. Use it to align, trace ditch lines and boundaries, or teach a design. Sewing stays in Creative Studio.')
-        : h('p', { class: 'muted small' }, 'Arrow keys jog (Shift = bigger steps). With the virtual machine you can drag the head to move it like the real handles.'),
-    ),
-    section(
-      'Align after advancing',
-      h('p', { class: 'muted small' }, 'Pick a spot on screen you can find on the fabric, put the needle on it and capture. Two points also correct a crooked quilt.'),
-      alignRow('a'),
-      alignRow('b'),
-      h(
-        'div',
-        { class: 'btn-row' },
-        btn('Apply', () => app.applyAlignment(), { kind: 'primary', disabled: !(a.a.quilt && a.a.machine) }),
-        app.alignments.has(app.currentPass) ? btn('Reset', () => app.clearAlignment()) : null,
-      ),
-    ),
-    section(
-      'Capture from the machine',
-      h('p', { class: 'muted small' }, 'Use the head as a stylus: trace ditches, boundaries or teach a freehand design. Move the needle to a point and press “Add needle point” (or the handle button) for each corner, then Finish.'),
-      h(
-        'div',
-        { class: 'btn-row wrap' },
-        app.rowsElement ? null : btn('Row by row', () => app.startRowMarking(0), { icon: 'layers', kind: app.tool === 'rowCorners' ? 'on' : '' }),
-        btn('Ditch line', () => app.setTool('ditch'), { icon: 'ditch', kind: app.tool === 'ditch' ? 'on' : '' }),
-        btn('Boundary', () => app.setTool('boundary'), { icon: 'boundary', kind: app.tool === 'boundary' ? 'on' : '' }),
-        btn('Custom area', () => app.setTool('area'), { icon: 'target', kind: app.tool === 'area' ? 'on' : '' }),
-        btn('Add needle point', () => app.captureNeedlePoint(), { icon: 'needle', disabled: !app.connected || !POINT_TOOLS.includes(app.tool) }),
-        app.draft.length && POINT_TOOLS.includes(app.tool) ? h('span', { class: 'muted small' }, `${app.draft.length} point${app.draft.length > 1 ? 's' : ''}`) : null,
-        app.draft.length ? btn('Finish', () => app.commitDraft(), { icon: 'check', kind: 'primary' }) : null,
-      ),
-      h(
-        'div',
-        { class: 'btn-row' },
         app.teaching
           ? btn('Stop recording', () => app.stopTeach(), { icon: 'stop', kind: 'danger' })
-          : btn('Teach (record head)', () => app.startTeach(), { icon: 'record', disabled: !app.connected }),
+          : btn('Record head path', () => app.startTeach(), { icon: 'record', disabled: !app.connected, title: 'Move the head by hand to draw a freehand line' }),
       ),
-    ),
-    basteSection(app, canSew),
-    handleSection(app),
-    section(
-      'Passes',
-      h(
-        'ol',
-        { class: 'pass-list clickable' },
-        app.plan.passes.map((p) =>
-          h(
-            'li',
-            { class: (p.index === app.currentPass ? 'cur ' : '') + (done.has(p.index) ? 'done' : ''), onclick: () => app.setPass(p.index) },
-            h('b', null, `${done.has(p.index) ? '✓ ' : ''}Pass ${p.index + 1}`),
-            h('span', null, p.index ? `+${fmt(p.advanceBefore)}″` : 'start'),
-            h('span', { class: 'muted' }, `${fmt(p.stitchLength / 36, 1)} yd`),
-            h('input', {
-              type: 'checkbox',
-              title: 'Mark as sewn',
-              checked: done.has(p.index),
-              onclick: (e: Event) => e.stopPropagation(),
-              onchange: (e: Event) => app.markPassDone(p.index, (e.target as HTMLInputElement).checked),
-            }),
-          ),
-        ),
-      ),
-      h('div', { class: 'btn-row' }, btn('Reset progress', () => app.resetProgress(), { kind: 'ghost' })),
     ),
   );
 }
@@ -1205,7 +1037,6 @@ function rowsPanel(app: App, rerender: () => void, sewing = false): HTMLElement[
       out.push(
         section(
           'Row by row',
-          h('p', { class: 'muted small' }, 'Like Creative Studio: mark the four corners of the first row with the needle, enter the quilt length, and the rest of the quilt is laid out. After each row, advance the quilt and mark the next row’s corners so the pattern fits exactly.'),
           h('div', { class: 'btn-row' }, btn('Mark row 1 corners', () => app.startRowMarking(0), { icon: 'needle', kind: 'primary' })),
         ),
       );
@@ -1341,7 +1172,15 @@ function rowsPanel(app: App, rerender: () => void, sewing = false): HTMLElement[
   }
   if (sewing)
     // while sewing, marking the row comes first; pattern size and the rows list fold away
-    out.push(h('details', { class: 'fold' }, h('summary', null, 'Pattern size and rows list'), ...more));
+    out.push(
+      h(
+        'details',
+        { class: 'fold' },
+        h('summary', null, 'Pattern size and rows list'),
+        ...more,
+        h('div', { class: 'btn-row' }, btn('Reset progress', () => app.resetProgress(), { kind: 'ghost', title: 'Mark every row as not sewn' })),
+      ),
+    );
   else out.push(...more);
   return out;
 }
@@ -1378,34 +1217,17 @@ function handleSection(app: App) {
 // ------------------------------------------------------------------ basting
 
 function basteSection(app: App, canSew: boolean) {
-  const on = app.tool === 'baste';
-  const n = app.bastePts.length;
-  return section(
-    'Baste the edges (start of the quilt)',
-    h(
-      'p',
-      { class: 'muted small' },
-      on
-        ? n === 0
-          ? 'Put the needle where the line starts and press the handle button (or M).'
-          : n === 1
-            ? 'Now move to the end of the straight line and press again.'
-            : `${n} points marked. Sew the line, or mark another point to keep going.`
-        : 'Before the first row: across the top, down the right side (rolling as you go), across the bottom and back up the left side. Mark the ends of each straight run with the needle and sew it with long stitches.',
-    ),
-    numField('Basting stitches per inch', app.settings.basteSpi, (v) => app.saveSettings({ basteSpi: Math.max(1, Math.min(20, v)) }), { step: 1, unit: 'spi', commit: true }),
-    h(
-      'div',
-      { class: 'btn-row wrap' },
-      on
-        ? [
-            btn('Mark point', () => app.captureNeedlePoint(), { icon: 'needle', disabled: !app.connected }),
-            btn('Sew line', () => void app.sewBaste(), { icon: 'play', kind: 'primary', disabled: n < 2 || !canSew || !app.connected }),
-            btn('New line', () => app.newBasteLine(), { title: 'After rolling the quilt, start again from a new point', disabled: !n }),
-            btn('Done', () => app.setTool('select'), { kind: 'ghost' }),
-          ]
-        : btn('Start basting', () => app.startBaste(), { icon: 'needle' }),
-    ),
-    !canSew && on ? h('p', { class: 'muted small' }, 'Listen-only: you can mark the points, but sewing waits until Threadline can drive the machine. Until then, baste with Creative Studio or the machine’s own stitch regulator.') : null,
+  const on = app.basting;
+  return h(
+    'div',
+    { class: 'baste-bar' + (on ? ' on' : '') },
+    on
+      ? btn('Stop baste', () => app.stopBaste(), { icon: 'stop', kind: 'danger' })
+      : btn('Start baste', () => app.startBaste(), {
+          icon: 'needle',
+          disabled: !app.connected || !canSew || !app.canBaste || !!app.activeJob,
+          title: app.connected && !app.canBaste ? 'This connection can’t baste yet' : 'Guide the head by hand; the machine stitches at the basting length',
+        }),
+    numField('SPI', app.settings.basteSpi, (v) => app.setBasteSpi(v), { step: 1, unit: 'spi', commit: true }),
   );
 }

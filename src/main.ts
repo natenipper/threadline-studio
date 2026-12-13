@@ -6,14 +6,14 @@ import { newProject, Project } from './core/project';
 import { gcodeFile } from './machine/gcode';
 import { SimulatorDriver } from './machine/simulator';
 import { clear, download, fmt, h, icon, pickFile, showModal } from './ui/dom';
-import { getJogSize, renderInspector, renderLayers, renderLibrary, renderMachine, renderQuilt, renderSew, updateSewLive } from './ui/panels';
+import { QUILT_PRESETS, getJogSize, numField, renderInspector, renderLayers, renderLibrary, renderMachine, renderSew, textField, updateSewLive } from './ui/panels';
 import { Renderer } from './ui/renderer';
 import { Studio } from './ui/studio';
 
 const app = new App();
 document.documentElement.dataset.theme = app.settings.theme;
 
-type LeftTab = 'layers' | 'library' | 'quilt' | 'machine';
+type LeftTab = 'layers' | 'library' | 'machine';
 let leftTab: LeftTab = 'layers';
 
 // ------------------------------------------------------------------ shell
@@ -83,7 +83,7 @@ function renderTopbar() {
   clear(
     topbar,
     h('div', { class: 'brand' }, h('span', { class: 'logo' }, icon('needle', 18)), h('span', null, 'Threadline', h('em', null, ' Studio'))),
-    h('div', { class: 'proj-name', title: 'Project name (edit in Quilt tab)' }, app.project.name),
+    app.project.name && app.project.name !== 'Untitled quilt' ? h('div', { class: 'proj-name' }, app.project.name) : null,
     h(
       'div',
       { class: 'mode-switch' },
@@ -149,13 +149,12 @@ function setMode(m: 'design' | 'sew') {
 function renderTabs() {
   const t = (id: LeftTab, ic: string, label: string) =>
     h('button', { class: leftTab === id ? 'on' : '', onclick: () => ((leftTab = id), renderTabs(), renderLeft()) }, icon(ic, 16), label);
-  clear(tabs, t('layers', 'layers', 'Layout'), t('library', 'grid', 'Library'), t('quilt', 'quilt', 'Quilt'), t('machine', 'cog', 'Machine'));
+  clear(tabs, t('layers', 'layers', 'Layout'), t('library', 'grid', 'Library'), t('machine', 'cog', 'Machine'));
 }
 
 function renderLeft() {
   if (leftTab === 'layers') renderLayers(app, leftBody);
   else if (leftTab === 'library') renderLibrary(app, leftBody);
-  else if (leftTab === 'quilt') renderQuilt(app, leftBody);
   else renderMachine(app, leftBody);
 }
 
@@ -168,7 +167,7 @@ const TOOLS: [Tool, string, string, string][] = [
   ['select', 'select', 'Select & move (V)', 'Click a line to select it, drag to move. Drag empty space to pan.'],
   ['pan', 'hand', 'Pan (H or hold Space)', 'Drag to pan. Scroll to zoom.'],
   ['draw', 'pen', 'Draw freehand (P)', 'Draw a stitch line with the mouse, pen or finger.'],
-  ['ditch', 'ditch', 'Stitch in the ditch (D)', 'Click points along a seam (or use “Add needle point”). Double-click or Enter to finish.'],
+  ['ditch', 'ditch', 'Stitch in the ditch (D)', 'Click points along a seam (or Needle point). Double-click or Enter to finish.'],
   ['boundary', 'boundary', 'Sewing boundary (B)', 'Click the corners of the area to quilt. Double-click or Enter to finish.'],
   ['area', 'target', 'Custom area (A)', 'Click around the area (or put the needle on each point and press the handle button). Other designs will stop at its edge. Double-click or Enter to finish.'],
 ];
@@ -191,14 +190,18 @@ function renderToolbar() {
     rowCorners: app.connected
       ? 'Put the needle on a corner of the row and press the handle button (or M). Four corners, any order. Esc cancels.'
       : 'Click the four corners of the row. Esc cancels.',
-    baste: 'Basting: put the needle on each end of a straight run and press the handle button (or M), then Sew line.',
   };
   const t = TOOLS.find(([id]) => id === app.tool);
   const text = extra[app.tool] ?? (app.tool !== 'select' ? t?.[3] : '');
   hint.textContent = text ?? '';
   hint.classList.toggle('show', !!text);
-  if (app.draft.length && (POINT_TOOLS.includes(app.tool)))
-    hint.append(' ', h('button', { class: 'btn primary small', onclick: () => app.commitDraft() }, 'Finish'), h('button', { class: 'btn small', onclick: () => app.setTool('select') }, 'Cancel'));
+  if (POINT_TOOLS.includes(app.tool))
+    hint.append(
+      ' ',
+      app.connected ? h('button', { class: 'btn small', onclick: () => app.captureNeedlePoint() }, 'Needle point') : '',
+      app.draft.length ? h('button', { class: 'btn primary small', onclick: () => app.commitDraft() }, 'Finish') : '',
+      h('button', { class: 'btn small', onclick: () => app.setTool('select') }, 'Cancel'),
+    );
 }
 
 function renderStatus() {
@@ -584,18 +587,63 @@ window.addEventListener('keyup', (e) => {
 
 // ------------------------------------------------------------------ files
 
+/** New quilt: ask for its size (the length lays out the rows; the width comes from row 1's corners too). */
 function newQuilt() {
-  // no blocking dialog: starting over is undoable like any other change
-  app.checkpoint();
-  app.replaceProject(newProject(), false);
-  fit();
-  app.toast('Started a new quilt. Press Ctrl+Z to bring the previous one back.', 'info');
+  let w = app.project.quilt.width;
+  let l = app.project.quilt.height;
+  const wf = () => numField('Width', w, (v) => (w = Math.max(1, v)), { min: 10, max: 140, step: 0.25, unit: 'in', slider: false });
+  const lf = () => numField('Length', l, (v) => (l = Math.max(1, v)), { min: 10, max: 140, step: 0.25, unit: 'in', slider: false });
+  const fields = h('div', null, wf(), lf());
+  const presets = h(
+    'div',
+    { class: 'chips' },
+    QUILT_PRESETS.map(([n, pw, pl]) =>
+      h('button', { class: 'chip', title: `${pw}″ × ${pl}″`, onclick: () => ((w = pw), (l = pl), clear(fields, wf(), lf())) }, n),
+    ),
+  );
+  showModal({
+    title: 'New quilt',
+    body: [fields, presets],
+    actions: [
+      { label: 'Cancel' },
+      {
+        label: 'Create',
+        kind: 'primary',
+        run: () => {
+          // starting over is undoable like any other change
+          app.checkpoint();
+          const p = newProject();
+          p.quilt.width = w;
+          p.quilt.height = l;
+          app.replaceProject(p, false);
+          fit();
+        },
+      },
+    ],
+  });
 }
 
+/** Save: the project name is only asked for here. */
 function saveProject() {
-  const name = (app.project.name || 'quilt').replace(/[^\w\- ]+/g, '').trim() || 'quilt';
-  download(`${name}.threadline.json`, JSON.stringify(app.project, null, 1), 'application/json');
-  app.toast('Project saved to your downloads', 'ok');
+  let name = app.project.name === 'Untitled quilt' ? '' : app.project.name;
+  showModal({
+    title: 'Save quilt',
+    body: [textField('Name', name, (v) => (name = v))],
+    actions: [
+      { label: 'Cancel' },
+      {
+        label: 'Save',
+        kind: 'primary',
+        run: () => {
+          app.project.name = name.trim() || 'Untitled quilt';
+          const file = (name.replace(/[^\w\- ]+/g, '').trim() || 'quilt') + '.threadline.json';
+          download(file, JSON.stringify(app.project, null, 1), 'application/json');
+          app.changed();
+          app.toast('Saved to your downloads', 'ok');
+        },
+      },
+    ],
+  });
 }
 
 async function openProject() {

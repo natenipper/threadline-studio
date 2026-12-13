@@ -110,7 +110,17 @@ export class Studio {
   // ---------------------------------------------------------------- open / save
 
   /** Start a new pattern, or edit a copy of an existing one (a "My designs" pattern is edited in place). */
-  open(p?: Pattern) {
+  open(p?: Pattern, fresh = false) {
+    if (!p && !fresh && this.opened) {
+      // coming back to the studio: carry on with the pattern you were drawing
+      this.render();
+      requestAnimationFrame(() => {
+        this.resize();
+        this.showCanvas();
+      });
+      return;
+    }
+    this.opened = true;
     if (p) {
       this.design = patternToDesign(p);
       const mine = this.app.userPatterns.some((u) => u.id === p.id);
@@ -132,7 +142,15 @@ export class Studio {
     requestAnimationFrame(() => {
       this.resize();
       this.fit();
+      this.showCanvas();
     });
+  }
+  private opened = false;
+
+  /** On a phone the drawing sits above the lists: bring it back into view after picking something below. */
+  private showCanvas() {
+    const r = this.canvas.getBoundingClientRect();
+    if (r.top < 0 || r.top > window.innerHeight * 0.5) this.canvas.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 
   private toPattern(): Pattern {
@@ -685,6 +703,7 @@ export class Studio {
     for (let i = start; i < d.shapes.length; i++) this.selectShape(i, true);
     this.tool = 'select';
     this.render();
+    this.showCanvas();
   }
 
   /** Transform the selected shapes (or everything when nothing is selected) about their centre. */
@@ -1061,7 +1080,6 @@ export class Studio {
         'section',
         { class: 'sect' },
         h('h3', null, 'Parts'),
-        h('p', { class: 'muted small' }, 'Click a part to drop it in, then reshape it, connect it with the pen, or join parts into one line.'),
         h('div', { class: 'seg wrap' }, groups.map((g) => h('button', { class: g === this.partGroup ? 'on' : '', onclick: () => ((this.partGroup = g), this.renderLeft()) }, g))),
         h(
           'div',
@@ -1075,7 +1093,6 @@ export class Studio {
         'section',
         { class: 'sect' },
         h('h3', null, 'Start from a pattern'),
-        h('p', { class: 'muted small' }, 'Edit a copy of any pattern (built-in, imported or yours): move, add or delete its points.'),
         h(
           'div',
           { class: 'part-grid' },
@@ -1095,7 +1112,13 @@ export class Studio {
       h('button', { class: 'btn ' + (extra.kind ?? ''), onclick: fn, disabled: extra.disabled, title: extra.title }, ic ? icon(ic, 16) : null, label ? h('span', null, label) : null);
     clear(
       this.right,
-      h('div', { class: 'insp-head' }, h('h2', null, 'Pattern Studio'), btn('', () => this.onClose(), 'close', { kind: 'ghost', title: 'Back to the quilt' })),
+      h(
+        'div',
+        { class: 'insp-head' },
+        h('h2', null, 'Pattern Studio'),
+        btn('New', () => this.open(undefined, true), 'plus', { title: 'Start a new, empty pattern' }),
+        btn('', () => this.onClose(), 'close', { kind: 'ghost', title: 'Back to the quilt' }),
+      ),
       h(
         'section',
         { class: 'sect' },
@@ -1177,7 +1200,7 @@ export class Studio {
         h(
           'p',
           { class: 'muted small' },
-          'Tap a part to select it, then drag it anywhere to move it — its shape stays locked. Drop one of its ends on another line’s end to connect them (a green ring shows where). To reshape a part, press Edit points (or double-tap its line): then drag points or handles, double-tap the line to add a point, double-tap a point for curve/corner. Slice (scissors) cuts a line anywhere so you can insert a piece. Green dot = start, red = end.',
+          'Drag a part to move it. Drop an end on another end to connect. Edit points to reshape.',
         ),
       ),
       h(

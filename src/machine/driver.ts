@@ -31,6 +31,8 @@ export interface DriverCapabilities {
   /** Head can be moved by hand and the position is reported back (teach / point capture). */
   handPosition: boolean;
   speedOverride: boolean;
+  /** Stitch-regulated free motion: the machine stitches as the head is moved by hand (used for basting). */
+  freeMotion?: boolean;
 }
 
 type Events = {
@@ -72,6 +74,11 @@ export abstract class MachineDriver extends Emitter<Events> {
   abstract setNeedle(down: boolean): void;
   /** Speed override as a multiple of the job's planned speed (0.1 – 2). */
   abstract setSpeedFactor(f: number): void;
+
+  /** Turn stitch-regulated free motion on at this many stitches per inch, or off (null). */
+  setFreeMotion(spi: number | null): void {
+    void spi;
+  }
 
   protected setStatus(patch: Partial<MachineStatus>) {
     this.status = { ...this.status, ...patch };

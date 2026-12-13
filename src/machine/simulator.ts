@@ -16,7 +16,9 @@ export interface SimOptions {
 export class SimulatorDriver extends MachineDriver {
   readonly kind = 'simulator';
   readonly label = 'Virtual longarm (simulator)';
-  readonly caps: DriverCapabilities = { sew: true, jog: true, moveTo: true, needle: true, handPosition: true, speedOverride: true };
+  readonly caps: DriverCapabilities = { sew: true, jog: true, moveTo: true, needle: true, handPosition: true, speedOverride: true, freeMotion: true };
+  /** Free-motion stitches per inch, or null when off. */
+  freeMotionSpi: number | null = null;
 
   opts: SimOptions;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -98,6 +100,11 @@ export class SimulatorDriver extends MachineDriver {
     if (this.busy()) return;
     this.manualTarget = null;
     this.setStatus({ pos: { ...p }, state: 'idle' });
+  }
+
+  setFreeMotion(spi: number | null) {
+    this.freeMotionSpi = spi;
+    this.setStatus({ stitching: spi !== null, needleDown: spi !== null });
   }
 
   setNeedle(down: boolean) {

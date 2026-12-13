@@ -239,11 +239,9 @@ export class Renderer {
     for (const el of app.project.elements)
       if (el.visible && el.type === 'area' && el.params.points.length >= 3)
         this.stroke([[...el.params.points, el.params.points[0]]], '#e07b39', el.id === app.selectedId ? 2.2 : 1.4, [4, 3]);
-    if (app.bastePts.length) {
-      const pts = app.bastePts.map((p) => app.machineToQuilt(p));
-      if (pts.length > 1) this.stroke([pts], '#b07a2a', 2, [10, 6]);
-      for (const p of pts) this.dot(p, 5, '#b07a2a', '#fff');
-    }
+    // basting sewn this session (follows the head while basting)
+    const bl = app.basteTrail.filter((l) => l.length > 1).map((l) => l.map((p) => app.machineToQuilt(p)));
+    if (bl.length) this.stroke(bl, '#b07a2a', 2, [10, 6]);
     if (app.rowMark) {
       const row = app.rowMark.row;
       const pts = app.rowMark.pts.map((p) => app.machineToQuilt(p, row));

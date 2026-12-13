@@ -18,7 +18,8 @@ export type ClientMessage =
   | { type: 'jog'; dx: number; dy: number }
   | { type: 'moveTo'; x: number; y: number }
   | { type: 'needle'; down: boolean }
-  | { type: 'speed'; factor: number };
+  | { type: 'speed'; factor: number }
+  | { type: 'freeMotion'; spi: number | null };
 
 export type BridgeMessage =
   | { type: 'welcome'; machine: string; protocol: number; caps?: Partial<DriverCapabilities> }
@@ -32,7 +33,7 @@ export type BridgeMessage =
 export class BridgeDriver extends MachineDriver {
   readonly kind = 'bridge';
   label = 'Network bridge';
-  caps: DriverCapabilities = { sew: true, jog: true, moveTo: true, needle: true, handPosition: true, speedOverride: true };
+  caps: DriverCapabilities = { sew: true, jog: true, moveTo: true, needle: true, handPosition: true, speedOverride: true, freeMotion: false };
   private ws: WebSocket | null = null;
   private lastStatus = 0;
   private watchdog: ReturnType<typeof setInterval> | null = null;
@@ -156,5 +157,8 @@ export class BridgeDriver extends MachineDriver {
   }
   setSpeedFactor(factor: number) {
     this.send({ type: 'speed', factor });
+  }
+  setFreeMotion(spi: number | null) {
+    if (this.caps.freeMotion) this.send({ type: 'freeMotion', spi });
   }
 }

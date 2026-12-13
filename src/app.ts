@@ -25,7 +25,7 @@ import { SerialGcodeDriver } from './machine/serial-gcode';
 import { SimulatorDriver } from './machine/simulator';
 
 export type Mode = 'design' | 'sew';
-export type Tool = 'select' | 'pan' | 'draw' | 'ditch' | 'boundary' | 'area' | 'baste' | 'sewFrom' | 'alignPick' | 'rowCorners';
+export type Tool = 'select' | 'pan' | 'draw' | 'ditch' | 'boundary' | 'area' | 'sewFrom' | 'alignPick' | 'rowCorners';
 /** Tools that collect points one at a time (clicks, needle, handle button). */
 export const POINT_TOOLS: Tool[] = ['ditch', 'boundary', 'area'];
 export type DriverKind = 'simulator' | 'serial' | 'bridge';
@@ -133,6 +133,8 @@ export class App extends Emitter<AppEvents> {
   trails = new Map<number, Polyline[]>();
   startAt: { path: number; segment: number; t: number; point: Vec } | null = null;
   bobbinUsed = 0; // inches of thread since last bobbin change
+  /** The bobbin in the machine was put in full, so when it runs out we learn how much a full one holds. */
+  private bobbinWasFull = true;
   private lastStitched = 0;
   teaching: Polyline | null = null;
   align: { a: AlignStep; b: AlignStep; picking: 'a' | 'b' | null } = { a: { quilt: null, machine: null }, b: { quilt: null, machine: null }, picking: null };
@@ -145,7 +147,10 @@ export class App extends Emitter<AppEvents> {
   /** Waiting for the handle button to be pressed so its input can be learned. */
   learningHandle = false;
   /** Basting: points marked with the needle (machine coordinates), sewn as straight lines. */
-  bastePts: Vec[] = [];
+  /** Free-motion basting is on: the machine stitches as the head is guided by hand. */
+  basting = false;
+  /** Basting lines sewn this session (machine coordinates), drawn on the quilt. */
+  basteTrail: Vec[][] = [];
   /** Last level seen for each controller input. */
   inputs = new Map<number, boolean>();
 
@@ -481,7 +486,6 @@ export class App extends Emitter<AppEvents> {
 
   setTool(t: Tool) {
     if (this.tool === t) return;
-    if (this.tool === 'baste') this.bastePts = [];
     this.tool = t;
     this.draft = [];
     if (t !== 'rowCorners') this.rowMark = null;
@@ -603,6 +607,17 @@ export class App extends Emitter<AppEvents> {
 
   private onStatus(st: MachineStatus) {
     this.machine = st;
+    if (this.basting && st.state === 'disconnected') this.basting = false;
+    if (this.basting) {
+      const line = this.basteTrail[this.basteTrail.length - 1];
+      const last = line?.[line.length - 1];
+      const d = last ? dist(last, st.pos) : 0;
+      if (!line) this.basteTrail.push([{ ...st.pos }]);
+      else if (d > 0.03) {
+        line.push({ ...st.pos });
+        this.bobbinUsed += d * this.settings.threadFactor;
+      }
+    }
     // teach mode: record every hand/jog movement
     if (this.teaching && st.state !== 'running') {
       const q = this.headQuilt;
@@ -622,7 +637,7 @@ export class App extends Emitter<AppEvents> {
     this.bobbinUsed += delta * this.settings.threadFactor;
     if (this.settings.pauseOnBobbinEmpty && this.bobbinRemaining <= 0 && this.machine.state === 'running') {
       this.driver?.pause();
-      this.toast('Bobbin estimate reached — check the bobbin, then press “Bobbin changed” and resume.', 'warn');
+      this.toast('Bobbin estimate reached. Check the bobbin, press New bobbin, then resume.', 'warn');
     }
     this.emit('sew', null);
   }
@@ -673,17 +688,6 @@ export class App extends Emitter<AppEvents> {
   private onDone(jobId: string, completed: boolean) {
     if (!this.activeJob || this.activeJob.id !== jobId) return;
     const passIndex = this.activeJob.passIndex;
-    if (this.activeJob.baste) {
-      this.activeJob = null;
-      if (completed) {
-        // carry on from where this line ended
-        this.bastePts = this.bastePts.slice(-1);
-        this.toast('Basting line sewn. Mark the next point, or roll the quilt and press “New line”.', 'ok');
-      }
-      this.emit('sew', null);
-      this.emit('redraw', null);
-      return;
-    }
     this.activeJob = null;
     this.startAt = null;
     if (completed) {
@@ -709,10 +713,24 @@ export class App extends Emitter<AppEvents> {
   get bobbinRemaining() {
     return this.bobbinCapacityInches - this.bobbinUsed;
   }
-  bobbinChanged() {
-    this.bobbinUsed = 0;
-    this.toast('Bobbin reset to full', 'ok');
+  /** A new bobbin went in: full (1) or partly full (0.25, 0.5, 0.75). */
+  newBobbin(fraction = 1) {
+    this.bobbinUsed = this.bobbinCapacityInches * (1 - fraction);
+    this.bobbinWasFull = fraction >= 1;
     this.emit('sew', null);
+  }
+  /**
+   * The bobbin ran out. If it went in full, what was sewn since is what a full
+   * bobbin really holds, so the estimate learns it.
+   */
+  bobbinRanOut() {
+    const used = this.bobbinUsed / 36;
+    if (this.bobbinWasFull && used > 10) {
+      const yards = Math.round(used);
+      this.saveSettings({ bobbinYards: yards });
+      this.toast(`A full bobbin holds about ${yards} yd. Using that from now on.`, 'ok');
+    }
+    this.newBobbin(1);
   }
 
   firstOpenPass() {
@@ -730,7 +748,7 @@ export class App extends Emitter<AppEvents> {
   /**
    * Why a pass may not start. Checked every time Sew is pressed:
    * - row by row: this row's four corners must be marked with the needle;
-   * - otherwise: this pass must be aligned to the quilt (unless it is only needle-traced freehand / ditch work);
+   * - without row by row: sewing waits until row 1 is marked (only needle-traced freehand / ditch work is exempt);
    * - every stitch must stay inside the marked row and within the machine's reach.
    */
   sewProblems(pi: number, job?: MachineJob): SewProblem[] {
@@ -763,10 +781,10 @@ export class App extends Emitter<AppEvents> {
             out.push({ text: `Part of row ${pi + 1} would sew outside the marked corners (by ${distToPolygon(outside, poly).toFixed(1)}″). Check the pattern size and the marks.` });
         }
       }
-    } else if (this.needsMarking && !this.alignments.has(pi)) {
+    } else if (this.needsMarking) {
       out.push({
-        text: `Pass ${pi + 1} is not lined up with the quilt yet. Use “Align after advancing”: pick a spot on screen, put the needle on that spot on the fabric and capture it (two spots also fix a crooked quilt). Or quilt row by row and mark the corners.`,
-        fix: { label: 'Quilt row by row', run: () => this.startRowMarking(0) },
+        text: 'Quilting is sewn row by row: mark row 1’s four corners with the needle first.',
+        fix: { label: 'Mark row 1 corners', run: () => this.startRowMarking(0) },
       });
     }
     if (job && !el) {
@@ -787,6 +805,7 @@ export class App extends Emitter<AppEvents> {
     if (!pass) return this.toast('Nothing to sew — add a pattern first', 'warn');
     if (!this.driver.caps.sew) return this.toast('This connection is listen-only: it shows the needle but cannot sew', 'warn');
     if (this.machine.state === 'paused') return this.driver.resume();
+    if (this.basting) return this.toast('Stop basting first', 'warn');
     if (this.machine.state !== 'idle') return this.toast('Machine is busy', 'warn');
     const pi = this.currentPass;
     const job = buildJob(pass, this.settings, (p) => this.toMachine(p, pi), this.startAt ?? undefined);
@@ -866,7 +885,6 @@ export class App extends Emitter<AppEvents> {
   captureNeedlePoint() {
     if (!this.connected) return this.toast('Connect to the machine to capture the needle position', 'warn');
     if (this.tool === 'rowCorners') return this.addRowCorner({ ...this.machine.pos });
-    if (this.tool === 'baste') return this.addBastePoint();
     this.draft.push(this.headQuilt);
     beep('point');
     this.emit('sew', null);
@@ -897,7 +915,7 @@ export class App extends Emitter<AppEvents> {
 
   /** The handle button was pressed: mark a point with whichever tool is waiting for one. */
   handleButton() {
-    if (this.tool === 'rowCorners' || this.tool === 'baste' || POINT_TOOLS.includes(this.tool)) return this.captureNeedlePoint();
+    if (this.tool === 'rowCorners' || POINT_TOOLS.includes(this.tool)) return this.captureNeedlePoint();
     if (this.align.a.quilt && !this.align.a.machine) return this.captureAlignMachine('a');
     if (this.align.b.quilt && !this.align.b.machine) return this.captureAlignMachine('b');
     this.toast('Handle button pressed. Choose “Mark row corners”, Custom area, Baste line, Boundary or Ditch line first, then press it at each point.', 'info');
@@ -915,60 +933,34 @@ export class App extends Emitter<AppEvents> {
 
   // ---------------------------------------------------------------- basting
   /**
-   * Basting at the start of a quilt: put the needle at a point and mark it,
-   * move along the edge and mark the next, then sew the straight line between
-   * them with long stitches. Keep going around the quilt, rolling it as needed;
-   * after rolling, start a new line from where the last one ended.
+   * Basting at the start of a quilt: the machine's stitch regulator sews at
+   * the basting stitch length while you guide the head by hand along the
+   * edges. Start, guide, Stop; roll the quilt and start again.
    */
-  startBaste() {
-    this.bastePts = [];
-    this.tool = 'select';
-    this.setTool('baste');
-    this.toast('Basting: put the needle where the line starts and press the handle button (or M), then at the end of the straight line.', 'info');
+  get canBaste() {
+    return !!this.driver && this.connected && this.driver.caps.sew && !!this.driver.caps.freeMotion;
   }
-  addBastePoint() {
-    const p = { ...this.machine.pos };
-    const last = this.bastePts[this.bastePts.length - 1];
-    if (last && dist(last, p) < 0.1) return;
-    this.bastePts.push(p);
+  startBaste() {
+    if (!this.driver || !this.connected) return this.toast('Connect to the machine first', 'warn');
+    if (!this.canBaste) return this.toast('This connection can’t baste yet. Use the machine’s own stitch regulator.', 'warn');
+    if (this.machine.state !== 'idle') return this.toast('Machine is busy', 'warn');
+    this.basting = true;
+    this.basteTrail.push([{ ...this.machine.pos }]);
+    this.driver.setFreeMotion(this.settings.basteSpi);
     beep('point');
     this.emit('sew', null);
-    this.emit('redraw', null);
   }
-  /** Start a new basting line (for example after rolling the quilt). */
-  newBasteLine() {
-    this.bastePts = [];
+  stopBaste() {
+    if (!this.basting) return;
+    this.basting = false;
+    this.driver?.setFreeMotion(null);
+    beep('done');
     this.emit('sew', null);
     this.emit('redraw', null);
   }
-  async sewBaste() {
-    const pts = this.bastePts;
-    if (pts.length < 2) return this.toast('Mark at least two points first', 'warn');
-    if (!this.driver || !this.connected) return this.toast('Connect to the machine first', 'warn');
-    if (!this.driver.caps.sew) return this.toast('This connection is listen-only. Baste with Creative Studio or the machine’s own stitch regulator for now.', 'warn');
-    if (this.machine.state !== 'idle') return this.toast('Machine is busy', 'warn');
-    const s = this.settings;
-    const dir = { x: pts[1].x - pts[0].x, y: pts[1].y - pts[0].y };
-    const len = Math.hypot(dir.x, dir.y) || 1;
-    const job: MachineJob = {
-      id: uid(),
-      passIndex: this.currentPass,
-      baste: true,
-      ops: [
-        { kind: 'travel', to: pts[0] },
-        { kind: 'tie', at: pts[0], dir: { x: dir.x / len, y: dir.y / len }, stitches: s.tieOffStitches, length: s.tieOffLength },
-        { kind: 'stitch', points: pts.slice(), source: { path: -1, fromSegment: 0 }, spi: s.basteSpi },
-        { kind: 'tie', at: pts[pts.length - 1], dir: { x: 0, y: 0 }, stitches: s.tieOffStitches, length: s.tieOffLength },
-      ],
-      stitchLength: pts.slice(1).reduce((a, p, i) => a + dist(pts[i], p), 0),
-    };
-    this.activeJob = job;
-    this.jobStitched = 0;
-    this.lastStitched = 0;
-    if (!this.trails.has(-1)) this.trails.set(-1, []);
-    this.trailState = { moves: jobMoves(job, this.machine.pos), i: 0, done: 0, partial: false, penDown: false };
-    await this.driver.run(job);
-    this.emit('sew', null);
+  setBasteSpi(spi: number) {
+    this.saveSettings({ basteSpi: Math.max(1, Math.min(20, spi)) });
+    if (this.basting) this.driver?.setFreeMotion(this.settings.basteSpi);
   }
 
   // ---------------------------------------------------------------- row by row
