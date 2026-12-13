@@ -432,7 +432,28 @@ export class App extends Emitter<AppEvents> {
   }
 
   /** Use a pattern for the row-by-row rows (or the selected layer that takes a pattern). */
+  /** Add many patterns to My designs (the library kept on this computer, for every quilt). */
+  addUserPatterns(list: Pattern[]): boolean {
+    this.userPatterns.push(...list);
+    let ok = true;
+    try {
+      localStorage.setItem(PATTERNS_KEY, JSON.stringify(this.userPatterns));
+    } catch {
+      ok = false;
+      this.userPatterns.splice(this.userPatterns.length - list.length, list.length);
+    }
+    this.refreshLookup();
+    this.changed();
+    return ok;
+  }
+  /** A pattern from My designs that a quilt uses is copied into the quilt, so its file carries it. */
+  carryPattern(id: string) {
+    const p = this.userPatterns.find((u) => u.id === id);
+    if (p && !this.project.customPatterns.some((c) => c.id === id)) this.project.customPatterns.push(p);
+  }
+
   usePattern(id: string) {
+    this.carryPattern(id);
     const el = this.selected && 'patternId' in this.selected.params ? this.selected : this.rowsElement;
     if (!el || !('patternId' in el.params)) return this.toast('Select a layer to put the pattern on', 'warn');
     this.checkpoint();

@@ -481,3 +481,22 @@ describe('pattern studio shapes', () => {
     expect(patternToDesign(pat).shapes.length).toBe(1);
   });
 });
+
+import { readFileSync } from 'node:fs';
+import { importMany } from '../src/core/bulkimport';
+
+describe('bulk import', () => {
+  it('reads a zip bundle: one pattern per design, best format first, nested zips, skips the rest', async () => {
+    const data = new Uint8Array(readFileSync(new URL('./bundle.zip', import.meta.url)));
+    const res = await importMany([{ name: 'bundle.zip', data }], ['Simple Wave']);
+    const names = res.patterns.map((p) => p.name).sort();
+    expect(names).toEqual(['Arc Wave', 'Zig zag']);
+    const arc = res.patterns.find((p) => p.name === 'Arc Wave')!;
+    expect(arc.source).toBe('Arc Wave.qli'); // QLI preferred over the SVG
+    expect(arc.category).toBe('Imported');
+    const skipped = Object.fromEntries(res.skipped.map((s) => [s.name, s.reason]));
+    expect(skipped['Simple Wave']).toMatch(/already/);
+    expect(skipped['Locked One']).toMatch(/locked/i);
+    expect(skipped['Only HQF']).toMatch(/can't read/);
+  });
+});

@@ -1298,3 +1298,7 @@ canvas[data-tool='alignPick'] {
 .studio-view > .left { grid-column: 1; }
 .studio-view > .stage { grid-column: 2; overflow: hidden; }
 .studio-view > .right { grid-column: 3; }
+
+.dropping { outline: 2px dashed var(--accent, #8b5cf6); outline-offset: -6px; }
+.skipped { margin: 4px 0 8px; }
+.skipped ul { margin: 4px 0 0; padding-left: 18px; max-height: 140px; overflow: auto; }

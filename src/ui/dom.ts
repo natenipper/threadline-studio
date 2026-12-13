@@ -135,4 +135,12 @@ export function pickFile(accept: string): Promise<File | null> {
   });
 }
 
+export function pickFiles(accept: string): Promise<File[]> {
+  return new Promise((resolve) => {
+    const inp = h('input', { type: 'file', accept, multiple: true }) as HTMLInputElement;
+    inp.onchange = () => resolve([...(inp.files ?? [])]);
+    inp.click();
+  });
+}
+
 export const fmt = (n: number, d = 2) => (Math.round(n * 10 ** d) / 10 ** d).toString();

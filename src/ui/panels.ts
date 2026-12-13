@@ -1,11 +1,11 @@
 import { App, DriverKind, POINT_TOOLS, Settings } from '../app';
-import { importByName } from '../core/importers';
-import { normalizePattern, Pattern } from '../core/patterns';
+import { Pattern } from '../core/patterns';
 import { formatDuration } from '../core/planner';
 import { naturalRepeats } from '../core/rows';
 import { ELEMENT_LABELS, Element, ElementType } from '../core/project';
 import { SerialGcodeDriver } from '../machine/serial-gcode';
-import { $, clear, fmt, h, icon, patternThumb, pickFile } from './dom';
+import { $, clear, fmt, h, icon, patternThumb, pickFiles } from './dom';
+import { importMany } from '../core/bulkimport';
 
 // ------------------------------------------------------------------ fields
 
@@ -295,13 +295,34 @@ export function renderLibrary(app: App, root: HTMLElement) {
     );
   search.addEventListener('input', fill);
   fill();
+  if (!root.dataset.drop) {
+    root.dataset.drop = '1';
+    const onLibrary = () => !!root.querySelector('.pattern-grid'); // the same panel shows other tabs too
+    root.addEventListener('dragover', (e) => {
+      if (!onLibrary()) return;
+      e.preventDefault();
+      root.classList.add('dropping');
+    });
+    root.addEventListener('dragleave', () => root.classList.remove('dropping'));
+    root.addEventListener('drop', (e) => {
+      if (!onLibrary()) return;
+      e.preventDefault();
+      root.classList.remove('dropping');
+      void droppedFiles(e.dataTransfer).then((files) => importPatterns(app, files));
+    });
+  }
+  const imported = app.userPatterns.filter((p) => p.category === 'Imported');
   clear(
     root,
     h(
       'div',
       { class: 'lib-head' },
       search,
-      btn('Import', () => void importPattern(app), { icon: 'upload', kind: 'primary', title: 'Import SVG, DXF or PLT/HPGL pattern files' }),
+      btn('Import', () => void importPatterns(app), {
+        icon: 'upload',
+        kind: 'primary',
+        title: 'Import pattern files (QLI, DXF, SVG, PLT), whole zip bundles, or many at once. You can also drop them here.',
+      }),
     ),
     h(
       'div',
@@ -317,6 +338,23 @@ export function renderLibrary(app: App, root: HTMLElement) {
         ? `Click a pattern to use it in “${sel.name}”.`
         : 'Click a pattern to lay it out edge-to-edge across the quilt.',
     ),
+    h('p', { class: 'muted small' }, 'Import or drop pattern files, folders or zip bundles here: they are kept in My designs for every quilt.'),
+    lastSkipped.length
+      ? h(
+          'details',
+          { class: 'skipped small' },
+          h('summary', {}, `${lastSkipped.length} not imported`),
+          h('ul', {}, lastSkipped.map((k) => h('li', {}, `${k.name}: ${k.reason}`))),
+        )
+      : null,
+    libFilter === 'Imported' && imported.length
+      ? btn(`Remove all ${imported.length} imported`, () => {
+          if (confirm(`Remove all ${imported.length} imported patterns from My designs? Quilts that use them keep their own copy.`)) {
+            for (const p of imported) app.deleteUserPattern(p.id);
+            libFilter = 'All';
+          }
+        }, { icon: 'trash' })
+      : null,
     grid,
   );
 }
@@ -331,6 +369,7 @@ function patternCard(app: App, p: Pattern, on: boolean) {
         class: 'pcard-main',
         onclick: () => {
           const sel = app.selected;
+          app.carryPattern(p.id);
           if (sel && 'patternId' in sel.params) {
             const params = sel.params;
             edit(app, 'pat' + sel.id + p.id, () => (params.patternId = p.id), 'library');
@@ -353,18 +392,48 @@ function patternCard(app: App, p: Pattern, on: boolean) {
   );
 }
 
-async function importPattern(app: App) {
-  const f = await pickFile('.qli,.svg,.dxf,.plt,.hpgl,.hgl');
-  if (!f) return;
+async function importPatterns(app: App, given?: File[]) {
+  const files = given ?? (await pickFiles('.qli,.dxf,.svg,.plt,.hpgl,.hgl,.zip'));
+  if (!files.length) return;
+  app.toast(`Reading ${files.length} file${files.length === 1 ? '' : 's'}…`);
   try {
-    const paths = importByName(f.name, await f.text());
-    const p = normalizePattern(paths, f.name.replace(/\.[^.]+$/, ''), f.name);
-    app.addCustomPattern(p);
-    app.toast(`Imported “${p.name}” (${paths.length} line${paths.length === 1 ? '' : 's'})`, 'ok');
+    const input = await Promise.all(files.map(async (f) => ({ name: f.webkitRelativePath || f.name, data: new Uint8Array(await f.arrayBuffer()) })));
+    const res = await importMany(input, app.userPatterns.map((p) => p.name));
+    if (res.patterns.length && !app.addUserPatterns(res.patterns)) {
+      return app.toast('My designs is full: these patterns could not be saved. Remove some first.', 'error');
+    }
+    libFilter = res.patterns.length ? 'Imported' : libFilter;
+    const n = res.patterns.length;
+    const msg = `Imported ${n} pattern${n === 1 ? '' : 's'} into My designs` + (res.skipped.length ? `, skipped ${res.skipped.length}` : '');
+    app.toast(msg, n ? 'ok' : 'warn');
+    if (res.skipped.length) console.info('Skipped patterns', res.skipped);
+    lastSkipped = res.skipped;
+    app.changed();
   } catch (e) {
     app.toast(`Import failed: ${(e as Error).message}`, 'error');
   }
 }
+/** Files from a drop, including whole folders. */
+async function droppedFiles(dt: DataTransfer | null): Promise<File[]> {
+  if (!dt) return [];
+  const entries = [...dt.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean) as FileSystemEntry[];
+  if (!entries.length) return [...dt.files];
+  const out: File[] = [];
+  const walk = async (e: FileSystemEntry): Promise<void> => {
+    if (e.isFile) out.push(await new Promise<File>((res, rej) => (e as FileSystemFileEntry).file(res, rej)));
+    else if (e.isDirectory) {
+      const reader = (e as FileSystemDirectoryEntry).createReader();
+      for (;;) {
+        const batch = await new Promise<FileSystemEntry[]>((res, rej) => reader.readEntries(res, rej));
+        if (!batch.length) break;
+        for (const c of batch) await walk(c);
+      }
+    }
+  };
+  for (const e of entries) await walk(e);
+  return out;
+}
+let lastSkipped: { name: string; reason: string }[] = [];
 
 // ------------------------------------------------------------------ quilt
 

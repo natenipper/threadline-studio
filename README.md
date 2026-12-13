@@ -100,7 +100,10 @@ autosaved in the browser, and projects can be saved and opened as files.
   odd-shaped quilts or quilting one area.
 - 23 built-in patterns, plus import of **QLI** (unlocked Statler/Galil
   pattern files), **SVG, DXF and PLT/HPGL** files. Locked (encrypted)
-  patterns cannot be read.
+  patterns cannot be read. Import many at once: pick or drop many files,
+  whole folders or designers' zip bundles on the Library. One pattern is
+  kept per design (QLI first, then DXF, SVG, PLT), into My designs for every
+  quilt, with a list of what was skipped and why.
 
 **Pattern Studio** (third button at the top)
 - Draw your own patterns: pen tool (click for corners, drag for curves),
@@ -161,6 +164,7 @@ src/core/patterns.ts   built-in pattern library
 src/core/layout.ts     edge-to-edge, blocks, borders, motifs, knockouts
 src/core/planner.ts    passes, ordering, estimates, machine jobs
 src/core/importers.ts  QLI / SVG / DXF / HPGL
+src/core/bulkimport.ts many files, folders and zip bundles at once (zip.ts)
 src/core/rows.ts       row-by-row layout and mapping
 src/core/shapes.ts     Bézier shapes and parts for the Pattern Studio
 src/machine/           driver interface, simulator, USB G-code, network bridge
