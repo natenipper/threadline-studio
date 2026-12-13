@@ -39,6 +39,8 @@ export interface RowsParams {
   evenRows: boolean;
   /** Marked corners per row (machine coordinates); null = not marked yet. */
   marks: (RowQuad | null)[];
+  /** How each row's corners were marked: with the needle on the real quilt, or by clicking the screen. */
+  markedBy?: ('needle' | 'screen' | null)[];
 }
 
 export interface RowInfo {

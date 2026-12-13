@@ -13,6 +13,11 @@ import {
   Shape,
   autoSmooth,
   checkE2E,
+  crossings,
+  cubic as cubicFn,
+  cutShape,
+  segments as segmentsFn,
+  openEnds,
   cloneDesign,
   designToPattern,
   fitLine,
@@ -31,12 +36,21 @@ import {
 import { clear, fmt, h, icon, patternThumb } from './dom';
 import { checkField, numField, selectField, textField } from './panels';
 
-type StudioTool = 'select' | 'pen' | 'free';
+type StudioTool = 'select' | 'pen' | 'free' | 'cut';
 
 const newDesign = (): Design => ({ width: 12, height: 6, kind: 'e2e', shapes: [] });
 
+/** Two open ends about to be connected: shape `from`'s end lands on shape `to`'s end. */
+interface Link {
+  from: number;
+  to: number;
+  at: Vec;
+}
+
 type Drag =
-  | { kind: 'anchors'; last: Vec; moved: boolean }
+  | { kind: 'anchors'; last: Vec; moved: boolean; link?: Link | null }
+  | { kind: 'move'; start: Vec; orig: Shape[]; idx: number[]; moved: boolean; armed: boolean; link?: Link | null }
+  | { kind: 'cut'; from: Vec; to: Vec }
   | { kind: 'handle'; shape: number; anchor: number; which: 'hin' | 'hout' }
   | { kind: 'pen'; shape: number; anchor: number }
   | { kind: 'free'; pts: Vec[] }
@@ -55,8 +69,17 @@ export class Studio {
   name = 'My pattern';
   id: string | null = null;
   tool: StudioTool = 'pen';
-  /** Selected anchors as "shape:anchor". */
+  /** Selected anchors as "shape:anchor" (only on unlocked shapes). */
   sel = new Set<string>();
+  /**
+   * Unlocked shapes. A shape's points can only be edited once you tap it,
+   * so on a touch screen you can grab and move a part without bending it.
+   */
+  active = new Set<number>();
+  /** The one part whose points can be dragged (Edit points, or double-tap its line). */
+  editing: number | null = null;
+  /** Touch needs bigger targets than a mouse. */
+  private touch = false;
   /** Shape the pen is adding to. */
   penShape: number | null = null;
   snap = true;
@@ -99,6 +122,7 @@ export class Studio {
       this.name = 'My pattern';
     }
     this.sel.clear();
+    this.active.clear();
     this.penShape = null;
     this.undoStack = [];
     this.redoStack = [];
@@ -157,6 +181,8 @@ export class Studio {
       if (!this.design.shapes[si]?.anchors[ai]) this.sel.delete(k);
     }
     if (this.penShape !== null && !this.design.shapes[this.penShape]) this.penShape = null;
+    for (const i of [...this.active]) if (!this.design.shapes[i]) this.active.delete(i);
+    if (this.editing !== null && !this.design.shapes[this.editing]) this.editing = null;
     this.render();
   }
 
@@ -201,12 +227,27 @@ export class Studio {
 
   // ---------------------------------------------------------------- hit testing
 
-  private hitAnchor(q: Vec): [number, number] | null {
-    const tol = 9 / this.view.scale;
+  private get tolK() {
+    return this.touch ? 2.2 : 1;
+  }
+  /** Is a shape unlocked for point editing? */
+  private editable(si: number) {
+    return this.editing === si || this.penShape === si;
+  }
+  /** Unlock one part's points for editing. */
+  editPoints(si: number | null) {
+    if (si !== null && !this.design.shapes[si]) return;
+    this.sel.clear();
+    this.editing = si;
+    if (si !== null) this.active = new Set([si]);
+    this.render();
+  }
+  private hitAnchor(q: Vec, any = false): [number, number] | null {
+    const tol = (9 * this.tolK) / this.view.scale;
     let best: [number, number] | null = null;
     let bd = tol;
     this.design.shapes.forEach((s, si) =>
-      s.anchors.forEach((a, ai) => {
+      (any || this.editable(si)) && s.anchors.forEach((a, ai) => {
         const d = dist(a.p, q);
         if (d < bd) [best, bd] = [[si, ai], d];
       }),
@@ -214,7 +255,7 @@ export class Studio {
     return best;
   }
   private hitHandle(q: Vec): { shape: number; anchor: number; which: 'hin' | 'hout' } | null {
-    const tol = 8 / this.view.scale;
+    const tol = (8 * this.tolK) / this.view.scale;
     for (const k of this.handleOwners()) {
       const [si, ai] = k;
       const a = this.design.shapes[si].anchors[ai];
@@ -226,7 +267,7 @@ export class Studio {
     return null;
   }
   private hitShape(q: Vec): { shape: number; seg: number; t: number } | null {
-    const tol = 7 / this.view.scale;
+    const tol = (7 * this.tolK) / this.view.scale;
     let best: { shape: number; seg: number; t: number; d: number } | null = null;
     this.design.shapes.forEach((s, si) => {
       const n = nearestOnShape(s, q);
@@ -258,13 +299,79 @@ export class Studio {
       return this.design.shapes[si]?.anchors[ai];
     }).filter(Boolean) as Anchor[];
   }
-  /** Shapes that have any selected anchor. */
+  /** Selected (unlocked) shapes. */
   private selectedShapes(): number[] {
-    return [...new Set([...this.sel].map((k) => Number(k.split(':')[0])))].filter((i) => this.design.shapes[i]);
+    return [...this.active].filter((i) => this.design.shapes[i]).sort((a, b) => a - b);
   }
+  /** Unlock a shape (its points show; none are picked yet). */
   private selectShape(si: number, add = false) {
-    if (!add) this.sel.clear();
-    this.design.shapes[si]?.anchors.forEach((_, ai) => this.sel.add(`${si}:${ai}`));
+    if (!add) {
+      this.sel.clear();
+      this.active.clear();
+      this.editing = null;
+    }
+    if (this.design.shapes[si]) this.active.add(si);
+  }
+  private deselect() {
+    this.sel.clear();
+    this.active.clear();
+    this.editing = null;
+  }
+
+  /** The nearest open end of another shape within reach of point p (not of the shapes in `skip`). */
+  private nearEnd(p: Vec, skip: number[]): { shape: number; p: Vec } | null {
+    const tol = (14 * this.tolK) / this.view.scale;
+    let best: { shape: number; p: Vec } | null = null;
+    let bd = tol;
+    for (const e of openEnds(this.design.shapes)) {
+      if (skip.includes(e.shape)) continue;
+      const d = dist(e.p, p);
+      if (d < bd) [best, bd] = [{ shape: e.shape, p: e.p }, d];
+    }
+    return best;
+  }
+
+  /** Connect two shapes whose ends now touch, into one line. */
+  private connect(link: Link) {
+    const shapes = this.design.shapes;
+    const joined = joinShapes(shapes[link.to], shapes[link.from]);
+    const keep = shapes.filter((_, i) => i !== link.to && i !== link.from);
+    keep.push(joined);
+    this.design.shapes = keep;
+    this.sel.clear();
+    this.editing = null;
+    this.active = new Set([keep.length - 1]);
+    this.app.toast('Connected into one line', 'ok');
+  }
+
+  /** Cut lines where a straight cut crosses them, or at one point when tapped. */
+  private slice(from: Vec, to: Vec) {
+    const shapes = this.design.shapes;
+    const tap = dist(from, to) * this.view.scale < 6;
+    const cuts = new Map<number, { seg: number; t: number }[]>();
+    if (tap) {
+      const hit = this.hitShape(from);
+      if (hit) cuts.set(hit.shape, [{ seg: hit.seg, t: hit.t }]);
+    } else
+      shapes.forEach((sh, i) => {
+        const c = crossings(sh, from, to);
+        if (c.length) cuts.set(i, c);
+      });
+    if (!cuts.size) return this.app.toast(tap ? 'Tap right on a line to cut it there, or drag across lines' : 'The cut did not cross any line', 'info');
+    this.checkpoint();
+    const next: Shape[] = [];
+    let pieces = 0;
+    shapes.forEach((sh, i) => {
+      const c = cuts.get(i);
+      if (!c) return next.push(sh);
+      const parts = cutShape(sh, c);
+      pieces += parts.length;
+      next.push(...parts);
+    });
+    this.design.shapes = next;
+    this.deselect();
+    this.penShape = null;
+    this.app.toast(`Cut into ${pieces} piece${pieces === 1 ? '' : 's'}. Tap a piece to move it, drop a part in the gap and drag its ends onto the cut ends to connect.`, 'ok');
   }
 
   // ---------------------------------------------------------------- canvas input
@@ -287,6 +394,7 @@ export class Studio {
     }, { passive: false });
     c.addEventListener('contextmenu', (e) => e.preventDefault());
     c.addEventListener('pointerdown', (e) => {
+      this.touch = e.pointerType === 'touch' || e.pointerType === 'pen';
       c.focus();
       c.setPointerCapture(e.pointerId);
       const p = local(e);
@@ -297,6 +405,7 @@ export class Studio {
       }
       if (this.tool === 'select') this.downSelect(q, e);
       else if (this.tool === 'pen') this.downPen(q, e);
+      else if (this.tool === 'cut') this.drag = { kind: 'cut', from: q, to: q };
       else {
         this.checkpoint();
         this.drag = { kind: 'free', pts: [q] };
@@ -313,7 +422,17 @@ export class Studio {
         this.view.oy += p.y - d.last.y;
         d.last = p;
       } else if (d.kind === 'anchors') {
-        const sq = this.snapPt(q);
+        let sq = this.snapPt(q);
+        // one end point dragged onto another line's end: snap there and connect on release
+        d.link = null;
+        const end = this.singleEnd();
+        if (end) {
+          const near = this.nearEnd(q, [end[0]]);
+          if (near) {
+            sq = near.p;
+            d.link = { from: end[0], to: near.shape, at: near.p };
+          }
+        }
         const dx = sq.x - d.last.x;
         const dy = sq.y - d.last.y;
         if (dx || dy) {
@@ -321,6 +440,36 @@ export class Studio {
           d.last = sq;
           d.moved = true;
         }
+      } else if (d.kind === 'move') {
+        // move whole parts; an open end that comes near another line's end snaps onto it
+        const a0 = this.snapPt(d.start);
+        const a1 = this.snapPt(q);
+        let off = { x: a1.x - a0.x, y: a1.y - a0.y };
+        const tol = (14 * this.tolK) / this.view.scale;
+        if (!d.armed && Math.hypot(q.x - d.start.x, q.y - d.start.y) > tol * 1.5) d.armed = true; // freshly cut ends don't stick
+        d.link = null;
+        if (d.armed) {
+          let best: { link: Link; adj: Vec; dd: number } | null = null;
+          d.orig.forEach((sh, k) => {
+            if (sh.closed || sh.anchors.length < 2) return;
+            for (const a of [sh.anchors[0].p, sh.anchors[sh.anchors.length - 1].p]) {
+              const moved = { x: a.x + off.x, y: a.y + off.y };
+              const near = this.nearEnd(moved, d.idx);
+              if (near) {
+                const dd = dist(near.p, moved);
+                if (!best || dd < best.dd) best = { link: { from: d.idx[k], to: near.shape, at: near.p }, adj: { x: near.p.x - a.x, y: near.p.y - a.y }, dd };
+              }
+            }
+          });
+          if (best) {
+            off = (best as { adj: Vec }).adj;
+            d.link = (best as { link: Link }).link;
+          }
+        }
+        if (off.x || off.y) d.moved = true;
+        d.idx.forEach((si, k) => (this.design.shapes[si] = mapShape(d.orig[k], (p) => ({ x: p.x + off.x, y: p.y + off.y }))));
+      } else if (d.kind === 'cut') {
+        d.to = q;
       } else if (d.kind === 'handle') {
         const a = this.design.shapes[d.shape].anchors[d.anchor];
         setHandle(a, d.which, q, !e.altKey);
@@ -342,23 +491,35 @@ export class Studio {
       const d = this.drag;
       this.drag = null;
       if (!d) return;
-      if (d.kind === 'anchors' && !d.moved) this.undoStack.pop();
+      if ((d.kind === 'anchors' || d.kind === 'move') && !d.moved) this.undoStack.pop();
+      if ((d.kind === 'anchors' || d.kind === 'move') && d.moved && d.link) this.connect(d.link);
       if (d.kind === 'free') this.finishFreehand(d.pts);
+      if (d.kind === 'cut') this.slice(d.from, d.to);
       if (d.kind === 'box') {
         const [x0, x1] = [Math.min(d.from.x, d.to.x), Math.max(d.from.x, d.to.x)];
         const [y0, y1] = [Math.min(d.from.y, d.to.y), Math.max(d.from.y, d.to.y)];
+        const inBox = (p: Vec) => p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1;
+        if ((x1 - x0 + y1 - y0) * this.view.scale < 4 && !e.shiftKey) {
+          this.deselect();
+          return this.render();
+        }
         if (!e.shiftKey) this.sel.clear();
-        this.design.shapes.forEach((s, si) =>
-          s.anchors.forEach((a, ai) => {
-            if (a.p.x >= x0 && a.p.x <= x1 && a.p.y >= y0 && a.p.y <= y1) this.sel.add(`${si}:${ai}`);
-          }),
-        );
+        const ed = this.editing;
+        if (ed !== null) {
+          // while editing a part's points, a box picks its points
+          this.design.shapes[ed]?.anchors.forEach((a, ai) => inBox(a.p) && this.sel.add(`${ed}:${ai}`));
+          if (!this.sel.size) this.deselect();
+        }
+        if (this.editing === null)
+          // otherwise it picks every part it touches
+          this.design.shapes.forEach((s, si) => s.anchors.some((a) => inBox(a.p)) && this.active.add(si));
       }
       this.render();
     });
     c.addEventListener('dblclick', (e) => {
       const q = this.toDesign(local(e));
       if (this.tool === 'pen') return this.finishPen();
+      if (this.tool === 'cut') return;
       const a = this.hitAnchor(q);
       if (a) {
         // double-click a point: switch between smooth curve and sharp corner
@@ -370,6 +531,10 @@ export class Studio {
         return this.render();
       }
       const hit = this.hitShape(q);
+      if (hit && !this.editable(hit.shape)) {
+        // double-tap a part: unlock its points
+        return this.editPoints(hit.shape);
+      }
       if (hit) {
         // double-click a line: add a point there
         this.checkpoint();
@@ -386,7 +551,17 @@ export class Studio {
   }
   private spaceDown = false;
 
+  /** The selected point, when it is the only one and is an open end ([shape, anchor]). */
+  private singleEnd(): [number, number] | null {
+    if (this.sel.size !== 1) return null;
+    const [si, ai] = [...this.sel][0].split(':').map(Number);
+    const sh = this.design.shapes[si];
+    if (!sh || sh.closed || (ai !== 0 && ai !== sh.anchors.length - 1)) return null;
+    return [si, ai];
+  }
+
   private downSelect(q: Vec, e: PointerEvent) {
+    // 1. handles and points of unlocked parts
     const hh = this.hitHandle(q);
     if (hh) {
       this.checkpoint();
@@ -408,15 +583,22 @@ export class Studio {
       this.render();
       return;
     }
+    // 2. a line: unlock that part and drag the whole part (never bends it)
     const sh = this.hitShape(q);
     if (sh) {
-      this.selectShape(sh.shape, e.shiftKey);
+      if (!this.active.has(sh.shape)) this.selectShape(sh.shape, e.shiftKey);
+      this.sel.clear();
+      const idx = this.selectedShapes();
       this.checkpoint();
-      this.drag = { kind: 'anchors', last: this.snapPt(q), moved: false };
+      this.drag = { kind: 'move', start: q, orig: idx.map((i) => cloneDesign({ ...this.design, shapes: [this.design.shapes[i]] }).shapes[0]), idx, moved: false, armed: false };
       this.render();
       return;
     }
-    if (!e.shiftKey) this.sel.clear();
+    // 3. empty space: box-select (points of the part being edited, otherwise parts); a plain tap locks everything again
+    if (!e.shiftKey) {
+      this.sel.clear();
+      if (this.editing === null) this.active.clear();
+    }
     this.drag = { kind: 'box', from: q, to: q };
     this.render();
   }
@@ -437,7 +619,7 @@ export class Studio {
       this.drag = { kind: 'pen', shape: this.penShape, anchor: s.anchors.length - 1 };
     } else {
       // starting on the end of an open line continues that line
-      const a = this.hitAnchor(q0);
+      const a = this.hitAnchor(q0, true);
       if (a && !shapes[a[0]].closed && (a[1] === 0 || a[1] === shapes[a[0]].anchors.length - 1)) {
         if (a[1] === 0) shapes[a[0]] = reverseShape(shapes[a[0]]);
         this.penShape = a[0];
@@ -499,7 +681,7 @@ export class Studio {
     const shapes = part.make().map((s) => mapShape(s, (p) => ({ x: c.x + (p.x - 0.5) * size, y: c.y + (p.y - 0.5) * size })));
     const start = d.shapes.length;
     d.shapes.push(...shapes);
-    this.sel.clear();
+    this.deselect();
     for (let i = start; i < d.shapes.length; i++) this.selectShape(i, true);
     this.tool = 'select';
     this.render();
@@ -522,6 +704,13 @@ export class Studio {
   scaleBy = (k: number) => this.transformSel((p, c) => ({ x: c.x + (p.x - c.x) * k, y: c.y + (p.y - c.y) * k }));
 
   deleteSelection() {
+    if (!this.sel.size && this.active.size) {
+      this.checkpoint();
+      this.design.shapes = this.design.shapes.filter((_, i) => !this.active.has(i));
+      this.deselect();
+      this.penShape = null;
+      return this.render();
+    }
     if (!this.sel.size) return;
     this.checkpoint();
     const byShape = new Map<number, Set<number>>();
@@ -538,7 +727,7 @@ export class Studio {
       if (keep.length >= 2) next.push({ anchors: keep, closed: s.closed && keep.length >= 3 });
     });
     this.design.shapes = next;
-    this.sel.clear();
+    this.deselect();
     this.penShape = null;
     this.render();
   }
@@ -549,7 +738,7 @@ export class Studio {
     this.checkpoint();
     const start = this.design.shapes.length;
     for (const i of idx) this.design.shapes.push(mapShape(this.design.shapes[i], (p) => ({ x: p.x + 0.5, y: p.y + 0.5 })));
-    this.sel.clear();
+    this.deselect();
     for (let i = start; i < this.design.shapes.length; i++) this.selectShape(i, true);
     this.render();
   }
@@ -560,7 +749,6 @@ export class Studio {
     if (idx.length < 2) {
       // join everything into one continuous line, starting from the left edge
       this.design.shapes = joinAll(this.design.shapes, { x: 0, y: this.design.height / 2 });
-      this.sel.clear();
       this.selectShape(0);
     } else {
       const [a, ...rest] = idx;
@@ -568,16 +756,16 @@ export class Studio {
       for (const i of rest) s = joinShapes(s, this.design.shapes[i]);
       this.design.shapes = this.design.shapes.filter((_, i) => !idx.includes(i));
       this.design.shapes.push(s);
-      this.sel.clear();
       this.selectShape(this.design.shapes.length - 1);
     }
     this.render();
   }
 
   setSmooth(smooth: boolean) {
-    if (!this.sel.size) return;
+    const keys = this.sel.size ? [...this.sel] : this.selectedShapes().flatMap((si) => this.design.shapes[si].anchors.map((_, ai) => `${si}:${ai}`));
+    if (!keys.length) return;
     this.checkpoint();
-    for (const k of this.sel) {
+    for (const k of keys) {
       const [si, ai] = k.split(':').map(Number);
       const s = this.design.shapes[si];
       if (smooth) autoSmooth(s, ai, 1 / 4);
@@ -630,7 +818,8 @@ export class Studio {
       case 'Enter':
       case 'Escape':
         if (this.penShape !== null) return this.finishPen();
-        this.sel.clear();
+        if (this.editing !== null) return this.editPoints(null);
+        this.deselect();
         return this.render();
       case 'v':
       case 'V':
@@ -641,6 +830,11 @@ export class Studio {
       case 'f':
       case 'F':
         return this.setTool('free');
+      case 'k':
+      case 'K':
+      case 'c':
+      case 'C':
+        return this.setTool('cut');
       case ' ':
         e.preventDefault();
         this.spaceDown = true;
@@ -648,11 +842,12 @@ export class Studio {
     }
     const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     const a = arrows[e.key];
-    if (a && this.sel.size) {
+    if (a && (this.sel.size || this.active.size)) {
       e.preventDefault();
       const k = e.shiftKey ? 0.5 : 0.0625;
       this.checkpoint();
-      for (const an of this.selectedAnchors()) moveAnchor(an, a[0] * k, a[1] * k);
+      const anchors = this.sel.size ? this.selectedAnchors() : this.selectedShapes().flatMap((si) => this.design.shapes[si].anchors);
+      for (const an of anchors) moveAnchor(an, a[0] * k, a[1] * k);
       this.render();
     }
   }
@@ -747,11 +942,10 @@ export class Studio {
         this.dot(hp, 3.5, '#fff', '#7c5cff');
       }
     }
-    const showAll = this.tool !== 'free';
     d.shapes.forEach((s, si) =>
       s.anchors.forEach((a, ai) => {
         const on = this.sel.has(`${si}:${ai}`);
-        if (!showAll && !on) return;
+        if (!this.editable(si) || (this.tool === 'free' && !on)) return;
         const r = (on ? 5 : 3.5) * px;
         c.beginPath();
         if (a.smooth) c.arc(a.p.x, a.p.y, r, 0, Math.PI * 2);
@@ -767,6 +961,23 @@ export class Studio {
     // live previews
     const dr = this.drag;
     if (dr?.kind === 'free' && dr.pts.length > 1) strokeLines([dr.pts], '#ff6b8b', 2);
+    if (dr?.kind === 'cut' && dist(dr.from, dr.to) > 0) {
+      c.setLineDash([6 * px, 4 * px]);
+      strokeLines([[dr.from, dr.to]], '#e5484d', 2);
+      c.setLineDash([]);
+      for (const sh of d.shapes) for (const x of crossings(sh, dr.from, dr.to)) {
+        const seg = segmentsOf(sh)[x.seg];
+        this.dot(cubicAt(seg, x.t), 5, '#e5484d', '#fff');
+      }
+    }
+    // about to connect: ring the meeting point
+    if ((dr?.kind === 'move' || dr?.kind === 'anchors') && dr.link) {
+      c.beginPath();
+      c.arc(dr.link.at.x, dr.link.at.y, 11 * px * this.tolK, 0, Math.PI * 2);
+      c.strokeStyle = '#21c37b';
+      c.lineWidth = 2.5 * px;
+      c.stroke();
+    }
     if (dr?.kind === 'box') {
       c.strokeStyle = 'rgba(124,92,255,0.8)';
       c.lineWidth = px;
@@ -827,9 +1038,10 @@ export class Studio {
       h('button', { class: 'tool' + (this.tool === id ? ' on' : ''), title, onclick: () => this.setTool(id) }, icon(ic, 18));
     clear(
       this.bar,
-      t('select', 'select', 'Select & edit points (V) — drag points or handles, double-click a line to add a point, double-click a point for curve/corner'),
+      t('select', 'select', 'Select (V) — tap a part to unlock it, drag its line to move it, drag its points or handles to reshape it'),
       t('pen', 'bezier', 'Pen (P) — click for a corner, click and drag for a curve, click the first point to close, Enter to finish'),
       t('free', 'scribble', 'Freehand (F) — draw; it is smoothed into editable points'),
+      t('cut', 'scissors', 'Slice (K) — tap a line to cut it there, or drag across lines to cut them all where they cross'),
       h('span', { class: 'sep' }),
       h('button', { class: 'tool', title: 'Undo (Ctrl+Z)', onclick: () => this.undo() }, icon('undo', 18)),
       h('button', { class: 'tool', title: 'Redo (Ctrl+Shift+Z)', onclick: () => this.redo() }, icon('redo', 18)),
@@ -923,13 +1135,23 @@ export class Studio {
       h(
         'section',
         { class: 'sect' },
-        h('h3', null, selN ? `Selection (${this.sel.size} point${this.sel.size === 1 ? '' : 's'})` : 'Whole design'),
+        h(
+          'h3',
+          null,
+          this.sel.size
+            ? `${this.sel.size} point${this.sel.size === 1 ? '' : 's'} picked`
+            : this.editing !== null
+              ? 'Editing points'
+            : selN
+              ? `${selN} part${selN === 1 ? '' : 's'} selected`
+              : 'Whole design',
+        ),
         h(
           'div',
           { class: 'btn-row wrap' },
-          btn('Curve', () => this.setSmooth(true), undefined, { disabled: !this.sel.size, title: 'Make the selected points smooth curves' }),
-          btn('Corner', () => this.setSmooth(false), undefined, { disabled: !this.sel.size, title: 'Make the selected points sharp corners' }),
-          btn('Delete', () => this.deleteSelection(), 'trash', { disabled: !this.sel.size }),
+          btn('Curve', () => this.setSmooth(true), undefined, { disabled: !this.sel.size && !selN, title: 'Make the selected points (or the whole part) smooth curves' }),
+          btn('Corner', () => this.setSmooth(false), undefined, { disabled: !this.sel.size && !selN, title: 'Make the selected points (or the whole part) sharp corners' }),
+          btn('Delete', () => this.deleteSelection(), 'trash', { disabled: !this.sel.size && !selN, title: this.sel.size ? 'Delete the picked points' : 'Delete the selected parts' }),
         ),
         h(
           'div',
@@ -943,7 +1165,20 @@ export class Studio {
           btn('', () => this.reverse(), 'left', { disabled: !selN, title: 'Reverse sewing direction' }),
           selN >= 2 ? btn('Join', () => this.joinSelected(), 'join', { title: 'Join the selected lines into one' }) : null,
         ),
-        h('p', { class: 'muted small' }, 'Drag points or their handles. Double-click a line to add a point, double-click a point to switch curve/corner, Delete removes. Green dot = start, red = end.'),
+        selN === 1 || this.editing !== null
+          ? h(
+              'div',
+              { class: 'btn-row' },
+              this.editing === null
+                ? btn('Edit points', () => this.editPoints(this.selectedShapes()[0]), 'bezier', { kind: 'primary', title: 'Unlock this part’s points to reshape it (or double-tap its line)' })
+                : btn('Done editing points', () => this.editPoints(null), 'check', { kind: 'on', title: 'Lock the points again (Esc)' }),
+            )
+          : null,
+        h(
+          'p',
+          { class: 'muted small' },
+          'Tap a part to select it, then drag it anywhere to move it — its shape stays locked. Drop one of its ends on another line’s end to connect them (a green ring shows where). To reshape a part, press Edit points (or double-tap its line): then drag points or handles, double-tap the line to add a point, double-tap a point for curve/corner. Slice (scissors) cuts a line anywhere so you can insert a piece. Green dot = start, red = end.',
+        ),
       ),
       h(
         'div',
@@ -977,5 +1212,8 @@ function setHandle(a: Anchor, which: 'hin' | 'hout', q: Vec, keepSmooth: boolean
     a[other] = { x: a.p.x + (v.x / l) * len, y: a.p.y + (v.y / l) * len };
   }
 }
+
+const segmentsOf = (s: Shape) => segmentsFn(s);
+const cubicAt = (seg: [Vec, Vec, Vec, Vec], t: number) => cubicFn(seg[0], seg[1], seg[2], seg[3], t);
 
 export { cloneDesign };

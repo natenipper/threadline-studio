@@ -1366,3 +1366,76 @@ canvas[data-tool='alignPick'] {
   .studio-view > .left { grid-column: 1; grid-row: 3; border-right: 0; }
 }
 
+
+/* message box */
+.modal-back {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(0, 0, 0, 0.55);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+.modal {
+  width: min(460px, 100%);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 18px 20px;
+}
+.modal.stop {
+  border-top: 5px solid var(--danger, #e5484d);
+}
+.modal h2 {
+  margin: 0 0 10px;
+  font-size: 18px;
+}
+.modal-body ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.modal-body li {
+  margin: 6px 0;
+  line-height: 1.45;
+}
+.modal-actions {
+  margin-top: 16px;
+  justify-content: flex-end;
+}
+.modal-actions .btn {
+  min-height: 40px;
+}
+.sew-gate {
+  border: 1px solid var(--danger, #e5484d);
+  background: color-mix(in srgb, var(--danger, #e5484d) 12%, transparent);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 8px 0;
+}
+.sew-gate b {
+  display: block;
+  margin-bottom: 4px;
+}
+.sew-gate p {
+  margin: 0 0 8px;
+}
+.big.go.locked {
+  background: var(--panel-2);
+  color: var(--muted);
+}
+details.fold {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 12px;
+  margin: 8px 0;
+}
+details.fold > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--muted);
+}

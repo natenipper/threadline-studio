@@ -936,7 +936,7 @@ export function renderSew(app: App, root: HTMLElement) {
     h(
       'div',
       { class: 'pass-title' },
-      h('b', null, pass ? `Pass ${app.currentPass + 1} of ${app.plan.passes.length}` : 'No passes'),
+      h('b', null, pass ? `${app.rowsElement ? 'Row' : 'Pass'} ${app.currentPass + 1} of ${app.plan.passes.length}` : 'No passes'),
       pass
         ? h(
             'small',
@@ -950,6 +950,18 @@ export function renderSew(app: App, root: HTMLElement) {
 
   const caps = app.driver?.caps;
   const canSew = !app.connected || caps?.sew !== false;
+  // safety gate: what must happen before this pass can start (checked again when Sew is pressed)
+  const gate = pass && !running && !paused ? app.sewProblems(app.currentPass) : [];
+  const gateBox = gate.length
+    ? h(
+        'div',
+        { class: 'sew-gate' },
+        h('b', null, app.rowsElement ? `Before row ${app.currentPass + 1} can sew` : `Before pass ${app.currentPass + 1} can sew`),
+        h('p', { class: 'small' }, gate[0].text),
+        gate[0].fix && !app.rowMark && !app.rowsElement ? btn(gate[0].fix.label, gate[0].fix.run, { icon: 'needle', kind: 'primary' }) : null,
+      )
+    : null;
+  const rowWord = app.rowsElement ? 'row' : 'pass';
   const big = h(
     'div',
     { class: 'big-controls' },
@@ -957,9 +969,18 @@ export function renderSew(app: App, root: HTMLElement) {
       ? h('button', { class: 'big pause', onclick: () => app.pause() }, icon('pause', 28), h('span', null, 'Pause'))
       : h(
           'button',
-          { class: 'big go', onclick: () => void app.startPass(), disabled: !app.connected || !pass || !canSew },
-          icon('play', 28),
-          h('span', null, !canSew ? 'Listen-only' : paused ? 'Resume' : app.startAt ? 'Sew from mark' : 'Sew pass'),
+          {
+            class: 'big go' + (gate.length && !paused ? ' locked' : ''),
+            onclick: () => void app.startPass(),
+            disabled: !app.connected || !pass || !canSew,
+            title: gate.length ? 'Locked until the steps above are done' : '',
+          },
+          icon(gate.length && !paused ? 'lock' : 'play', 28),
+          h(
+            'span',
+            null,
+            !canSew ? 'Listen-only' : paused ? 'Resume' : gate.length ? (app.rowsElement ? 'Mark corners first' : 'Align first') : app.startAt ? 'Sew from mark' : `Sew ${rowWord} ${app.currentPass + 1}`,
+          ),
         ),
     h('button', { class: 'big stop', onclick: () => app.stop(), disabled: !running && !paused }, icon('stop', 24), h('span', null, 'Stop')),
   );
@@ -1020,10 +1041,12 @@ export function renderSew(app: App, root: HTMLElement) {
     root,
     connBox,
     passNav,
+    // marking the row comes first: it is the first thing to do for every row
+    app.rowsElement || app.rowMark ? h('div', { class: 'rows-sew' }, ...rowsPanel(app, () => renderSew(app, root), true)) : null,
+    gateBox,
     big,
     h('div', { class: 'speed' }, h('span', null, 'Speed'), speed, speedLbl),
     progress,
-    app.rowsElement || app.rowMark ? h('div', { class: 'rows-sew' }, ...rowsPanel(app, () => renderSew(app, root), true)) : null,
     section(
       'Position',
       h(
@@ -1236,7 +1259,8 @@ function rowsPanel(app: App, rerender: () => void, sewing = false): HTMLElement[
     );
   }
 
-  out.push(
+  const more: HTMLElement[] = [];
+  more.push(
     section(
       'Pattern',
       patternPicker(app, p.patternId, (id) => {
@@ -1292,7 +1316,7 @@ function rowsPanel(app: App, rerender: () => void, sewing = false): HTMLElement[
   );
 
   if (lay) {
-    out.push(
+    more.push(
       section(
         `Rows (${lay.rows.length})`,
         h('p', { class: 'muted small' }, `Row 1 is ${fmt(lay.width, 1)}″ wide and ${fmt(lay.rowHeight)}″ deep. Rows not marked yet copy the last marked row.`),
@@ -1315,6 +1339,10 @@ function rowsPanel(app: App, rerender: () => void, sewing = false): HTMLElement[
       ),
     );
   }
+  if (sewing)
+    // while sewing, marking the row comes first; pattern size and the rows list fold away
+    out.push(h('details', { class: 'fold' }, h('summary', null, 'Pattern size and rows list'), ...more));
+  else out.push(...more);
   return out;
 }
 

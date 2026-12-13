@@ -81,6 +81,9 @@ const ICONS: Record<string, string> = {
   flipV: 'M3 12h18M7 8l5-5 5 5zM7 16l5 5 5-5z',
   rotate: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
   join: 'M4 7h6a4 4 0 0 1 4 4v2a4 4 0 0 0 4 4h2M4 17h4M16 7h4',
+  lock: 'M6 11h12v10H6zM8 11V8a4 4 0 0 1 8 0v3',
+  scissors: 'M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8.1 8.1 20 20M8.1 15.9 20 4M14.5 12l-1-1',
+  move: 'M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3',
   close: 'M6 6l12 12M18 6 6 18',
 };
 
@@ -144,3 +147,44 @@ export function pickFiles(accept: string): Promise<File[]> {
 }
 
 export const fmt = (n: number, d = 2) => (Math.round(n * 10 ** d) / 10 ** d).toString();
+
+/** An in-page message box (browser pop-ups are blocked in some viewers). */
+export function showModal(opts: {
+  title: string;
+  body: Child[];
+  actions: { label: string; kind?: string; run?: () => void }[];
+  tone?: 'stop' | 'info';
+}) {
+  document.querySelector('.modal-back')?.remove();
+  const close = () => {
+    back.remove();
+    window.removeEventListener('keydown', onKey, true);
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' || e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    }
+  };
+  const back = h(
+    'div',
+    { class: 'modal-back', onclick: (e: Event) => e.target === back && close() },
+    h(
+      'div',
+      { class: 'modal ' + (opts.tone ?? 'info'), role: 'alertdialog', 'aria-modal': 'true' },
+      h('h2', null, opts.title),
+      h('div', { class: 'modal-body' }, ...opts.body),
+      h(
+        'div',
+        { class: 'btn-row wrap modal-actions' },
+        opts.actions.map((a) =>
+          h('button', { class: 'btn ' + (a.kind ?? ''), onclick: () => (close(), a.run?.()) }, a.label),
+        ),
+      ),
+    ),
+  );
+  window.addEventListener('keydown', onKey, true);
+  document.body.append(back);
+  (back.querySelector('.modal-actions .btn') as HTMLElement | null)?.focus();
+}

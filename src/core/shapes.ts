@@ -235,6 +235,102 @@ function openAtNearest(s: Shape, q: Vec): Shape {
   return { anchors, closed: false };
 }
 
+// ---------------------------------------------------------------- slicing
+
+export interface Cut {
+  seg: number;
+  t: number;
+}
+
+/**
+ * Cut a shape at the given places. An open line falls into pieces; a closed
+ * shape is opened at its first cut and then cut at the others. The curve
+ * itself does not move: the pieces' ends meet where the cut was.
+ */
+export function cutShape(src: Shape, cuts: Cut[]): Shape[] {
+  if (!cuts.length || src.anchors.length < 2) return [clone(src)];
+  const s = clone(src);
+  // insert an anchor at each cut, last first so earlier indices stay valid
+  const sorted = [...cuts].sort((a, b) => b.seg - a.seg || b.t - a.t);
+  const at: number[] = [];
+  let lastSeg = -1;
+  let lastT = 1; // original t of the previous split on this segment (it now ends there)
+  for (const c of sorted) {
+    if (c.seg !== lastSeg) lastT = 1;
+    lastSeg = c.seg;
+    const t = c.t / lastT;
+    let idx: number;
+    if (t <= 1e-4) idx = c.seg;
+    else if (t >= 1 - 1e-4) idx = (c.seg + 1) % s.anchors.length;
+    else {
+      splitSegment(s, c.seg, t);
+      idx = c.seg + 1;
+      for (let i = 0; i < at.length; i++) if (at[i] >= idx) at[i]++;
+      lastT = c.t;
+    }
+    if (!at.includes(idx)) at.push(idx);
+  }
+  let anchors = s.anchors;
+  let marks = [...new Set(at)].sort((a, b) => a - b);
+  if (s.closed) {
+    // open at the first cut: that point becomes both the start and the end
+    const k = marks[0];
+    anchors = [...anchors.slice(k), ...anchors.slice(0, k + 1)].map(clone);
+    const n = s.anchors.length;
+    marks = marks.slice(1).map((m) => m - k);
+    marks = [0, ...marks, n];
+  } else {
+    marks = [...new Set([0, ...marks, anchors.length - 1])].sort((a, b) => a - b);
+  }
+  const pieces: Shape[] = [];
+  for (let i = 0; i + 1 < marks.length; i++) {
+    const part = anchors.slice(marks[i], marks[i + 1] + 1).map(clone);
+    if (part.length < 2) continue;
+    part[0].hin = undefined;
+    part[part.length - 1].hout = undefined;
+    pieces.push({ anchors: part, closed: false });
+  }
+  return pieces.length ? pieces : [clone(src)];
+}
+
+/** Where a straight cut from a to b crosses a shape. */
+export function crossings(s: Shape, a: Vec, b: Vec): Cut[] {
+  const out: Cut[] = [];
+  segments(s).forEach((seg, i) => {
+    const N = 48;
+    let prev = seg[0];
+    for (let k = 1; k <= N; k++) {
+      const p = cubic(seg[0], seg[1], seg[2], seg[3], k / N);
+      const hit = segX(prev, p, a, b);
+      if (hit !== null) out.push({ seg: i, t: (k - 1 + hit) / N });
+      prev = p;
+    }
+  });
+  return out;
+}
+
+/** Parameter along p→q where it crosses a→b, or null. */
+function segX(p: Vec, q: Vec, a: Vec, b: Vec): number | null {
+  const r = { x: q.x - p.x, y: q.y - p.y };
+  const s = { x: b.x - a.x, y: b.y - a.y };
+  const den = r.x * s.y - r.y * s.x;
+  if (Math.abs(den) < 1e-12) return null;
+  const t = ((a.x - p.x) * s.y - (a.y - p.y) * s.x) / den;
+  const u = ((a.x - p.x) * r.y - (a.y - p.y) * r.x) / den;
+  return t >= 0 && t < 1 && u >= 0 && u <= 1 ? t : null;
+}
+
+/** Open ends of the shapes (index, which end, point). */
+export function openEnds(shapes: Shape[]): { shape: number; end: 'start' | 'end'; p: Vec }[] {
+  const out: { shape: number; end: 'start' | 'end'; p: Vec }[] = [];
+  shapes.forEach((s, i) => {
+    if (s.closed || s.anchors.length < 2) return;
+    out.push({ shape: i, end: 'start', p: s.anchors[0].p });
+    out.push({ shape: i, end: 'end', p: s.anchors[s.anchors.length - 1].p });
+  });
+  return out;
+}
+
 // ---------------------------------------------------------------- to / from patterns
 
 /** Stitch lines of a design in the unit box the rest of the app uses. */

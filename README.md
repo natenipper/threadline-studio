@@ -110,9 +110,14 @@ autosaved in the browser, and projects can be saved and opened as files.
   freehand (smoothed into editable curves), and a library of parts
   (loops, curls, hearts, leaves, petals, stars, pebbles, scallops,
   feathers, vines and more) that you drop in, reshape and connect.
-- Edit points: drag points and curve handles, double-click a line to add a
-  point, double-click a point to switch curve/corner, box select, flip,
+- Parts are locked: tap one to select it and drag it anywhere without
+  bending it. Drop one of its ends on another line's end to connect them
+  (a green ring shows where). "Edit points" (or double-tap the line) unlocks
+  its points: drag points and curve handles, double-tap a line to add a
+  point, double-tap a point to switch curve/corner. Box select, flip,
   rotate, scale, duplicate, reverse, join.
+- Slice (scissors): tap a line to cut it there, or drag across lines to cut
+  them all where they cross, then move a piece aside and insert a part.
 - Edge-to-edge check: shows the neighbouring repeats, checks that the design
   is one continuous line from the left edge to the right edge, and fixes it
   ("Join all lines", "Ends to edges").
@@ -128,6 +133,15 @@ autosaved in the browser, and projects can be saved and opened as files.
 - Live estimates: sewing time, thread, bobbins, stitches, tie-offs, with
   warnings when a pass is wider than the carriage travel.
 - Printable job sheet, full-size SVG stitch plan, G-code export.
+
+**Safety lock**
+- Sew stays locked until the pattern is tied to the real quilt, with no
+  override: in row by row, this row's four corners must be marked with the
+  needle (clicking them on screen is not enough); otherwise the pass must be
+  aligned. Only freehand work traced with the needle is exempt.
+- Every stitch is checked to stay inside the marked corners and within the
+  throat and carriage travel. If anything is missing, a message says what
+  to do, with a button to do it.
 
 **Sew (real time)**
 - Big touch-friendly Sew / Pause / Stop, speed override.

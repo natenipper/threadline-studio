@@ -5,7 +5,7 @@ import { buildJob, formatDuration } from './core/planner';
 import { newProject, Project } from './core/project';
 import { gcodeFile } from './machine/gcode';
 import { SimulatorDriver } from './machine/simulator';
-import { clear, download, fmt, h, icon, pickFile } from './ui/dom';
+import { clear, download, fmt, h, icon, pickFile, showModal } from './ui/dom';
 import { getJogSize, renderInspector, renderLayers, renderLibrary, renderMachine, renderQuilt, renderSew, updateSewLive } from './ui/panels';
 import { Renderer } from './ui/renderer';
 import { Studio } from './ui/studio';
@@ -42,6 +42,7 @@ document.getElementById('app')!.replaceWith(root);
 // Pattern Studio: a third mode for drawing your own patterns
 let studioOpen = false;
 const studio = new Studio(app, () => setStudio(false));
+if (import.meta.env.DEV) (window as unknown as { __studio: Studio }).__studio = studio; // for tests
 studio.el.classList.add('studio-view');
 root.insertBefore(studio.el, status);
 function setStudio(on: boolean, p?: import('./core/patterns').Pattern) {
@@ -56,6 +57,20 @@ function setStudio(on: boolean, p?: import('./core/patterns').Pattern) {
     });
 }
 app.on('studio', ({ pattern }) => setStudio(true, pattern));
+app.on('blocked', (problems) =>
+  showModal({
+    title: 'Not safe to start sewing yet',
+    tone: 'stop',
+    body: [
+      h('ul', null, problems.map((p) => h('li', null, p.text))),
+      h('p', { class: 'muted small' }, 'Sewing only starts once the pattern is tied to the real quilt, so the needle never runs where you do not expect it.'),
+    ],
+    actions: [
+      ...problems.filter((p) => p.fix).slice(0, 1).map((p) => ({ label: p.fix!.label, kind: 'primary', run: p.fix!.run })),
+      { label: 'OK' },
+    ],
+  }),
+);
 document.body.appendChild(toasts);
 
 const renderer = new Renderer(canvas, app);

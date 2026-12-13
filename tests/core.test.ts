@@ -500,3 +500,43 @@ describe('bulk import', () => {
     expect(skipped['Only HQF']).toMatch(/can't read/);
   });
 });
+
+import { crossings, cutShape } from '../src/core/shapes';
+
+describe('slicing', () => {
+  const line = PARTS.find((p) => p.id === 'wave')!.make()[0];
+  it('cuts an open line into pieces that meet where the cut was, without moving the curve', () => {
+    const cuts = [...crossings(line, { x: 0.3, y: -1 }, { x: 0.3, y: 2 }), ...crossings(line, { x: 0.7, y: -1 }, { x: 0.7, y: 2 })];
+    const pieces = cutShape(line, cuts);
+    expect(pieces.length).toBe(cuts.length + 1);
+    for (let i = 1; i < pieces.length; i++) {
+      const end = pieces[i - 1].anchors.at(-1)!.p;
+      expect(Math.hypot(end.x - pieces[i].anchors[0].p.x, end.y - pieces[i].anchors[0].p.y)).toBeLessThan(1e-9);
+    }
+    expect(pieces[0].anchors[0].p).toEqual(line.anchors[0].p);
+    expect(pieces.at(-1)!.anchors.at(-1)!.p).toEqual(line.anchors.at(-1)!.p);
+    const total = (ls: typeof pieces) => ls.reduce((s, p) => s + polylineLen(flattenShape(p, 200)), 0);
+    expect(total(pieces)).toBeCloseTo(total([line]), 2);
+  });
+  it('two cuts in the same curve segment', () => {
+    const pieces = cutShape(line, [{ seg: 2, t: 0.25 }, { seg: 2, t: 0.75 }]);
+    expect(pieces.length).toBe(3);
+    const mid = pieces[1];
+    expect(mid.anchors.length).toBe(2);
+  });
+  it('a closed shape opens at the first cut and splits at the second', () => {
+    const circle = PARTS.find((p) => p.id === 'circle')!.make()[0];
+    const pieces = cutShape(circle, crossings(circle, { x: -1, y: 0.5 }, { x: 2, y: 0.5 }));
+    expect(pieces.length).toBe(2);
+    expect(pieces.every((p) => !p.closed)).toBe(true);
+    const one = cutShape(circle, [{ seg: 1, t: 0.5 }]);
+    expect(one.length).toBe(1);
+    expect(one[0].anchors[0].p).toEqual(one[0].anchors.at(-1)!.p);
+  });
+});
+
+function polylineLen(l: { x: number; y: number }[]) {
+  let s = 0;
+  for (let i = 1; i < l.length; i++) s += Math.hypot(l[i].x - l[i - 1].x, l[i].y - l[i - 1].y);
+  return s;
+}

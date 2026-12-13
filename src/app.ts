@@ -9,6 +9,7 @@ import {
   dist,
   invert,
   nearestOnPaths,
+  pointInPolygon,
   rigidFromTwoPoints,
   simplify,
   translate,
@@ -80,6 +81,8 @@ export interface AlignStep {
 }
 
 type AppEvents = {
+  /** Sew was pressed but it is not safe to start: show why. */
+  blocked: SewProblem[];
   project: { source?: string };
   selection: null;
   view: null;
@@ -138,7 +141,7 @@ export class App extends Emitter<AppEvents> {
   /** Layout of the row-by-row element, when there is one. */
   rows: RowLayout | null = null;
   /** Corners being marked for a row (machine coordinates). */
-  rowMark: { row: number; pts: Vec[] } | null = null;
+  rowMark: { row: number; pts: Vec[]; screen?: boolean } | null = null;
   /** Waiting for the handle button to be pressed so its input can be learned. */
   learningHandle = false;
   /** Basting: points marked with the needle (machine coordinates), sewn as straight lines. */
@@ -718,6 +721,66 @@ export class App extends Emitter<AppEvents> {
     return i < 0 ? 0 : i;
   }
 
+  /** Does this quilt need the row corners (or an alignment) before sewing? Only freehand / ditch work traced with the needle does not. */
+  get needsMarking() {
+    if (this.rowsElement) return true;
+    return this.project.elements.some((e) => e.visible && e.type !== 'freehand');
+  }
+
+  /**
+   * Why a pass may not start. Checked every time Sew is pressed:
+   * - row by row: this row's four corners must be marked with the needle;
+   * - otherwise: this pass must be aligned to the quilt (unless it is only needle-traced freehand / ditch work);
+   * - every stitch must stay inside the marked row and within the machine's reach.
+   */
+  sewProblems(pi: number, job?: MachineJob): SewProblem[] {
+    const out: SewProblem[] = [];
+    const el = this.rowsElement;
+    const pass = this.plan.passes[pi];
+    if (!pass) return [{ text: 'There is nothing to sew in this pass.' }];
+    if (el) {
+      const lay = this.rows;
+      const quad = el.params.marks[pi];
+      if (!lay || !lay.rows[pi]) out.push({ text: `This quilt has only ${lay?.rows.length ?? 0} rows; there is no row ${pi + 1}.` });
+      else if (!quad)
+        out.push({
+          text: `Row ${pi + 1}’s four corners are not marked. Put the needle on each corner of the row on the quilt and press the handle button.`,
+          fix: { label: `Mark row ${pi + 1} corners`, run: () => this.startRowMarking(pi) },
+        });
+      else if ((el.params.markedBy?.[pi] ?? 'needle') !== 'needle' && !(this.driver instanceof SimulatorDriver))
+        out.push({
+          text: `Row ${pi + 1}’s corners were clicked on the screen, not marked on the quilt with the needle. Mark them again with the needle.`,
+          fix: { label: `Mark row ${pi + 1} corners`, run: () => this.startRowMarking(pi) },
+        });
+      else {
+        const problem = checkQuad(quad, this.settings.throatDepth);
+        if (problem) out.push({ text: problem, fix: { label: `Mark row ${pi + 1} again`, run: () => this.startRowMarking(pi) } });
+        else if (job) {
+          // every point must be inside the marked corners (a little slack for the stitch line itself)
+          const poly = [quad.tl, quad.tr, quad.br, quad.bl];
+          const outside = jobPoints(job).find((pt) => !pointInPolygon(pt, poly) && distToPolygon(pt, poly) > 0.5);
+          if (outside)
+            out.push({ text: `Part of row ${pi + 1} would sew outside the marked corners (by ${distToPolygon(outside, poly).toFixed(1)}″). Check the pattern size and the marks.` });
+        }
+      }
+    } else if (this.needsMarking && !this.alignments.has(pi)) {
+      out.push({
+        text: `Pass ${pi + 1} is not lined up with the quilt yet. Use “Align after advancing”: pick a spot on screen, put the needle on that spot on the fabric and capture it (two spots also fix a crooked quilt). Or quilt row by row and mark the corners.`,
+        fix: { label: 'Quilt row by row', run: () => this.startRowMarking(0) },
+      });
+    }
+    if (job && !el) {
+      const pts = jobPoints(job);
+      const xs = pts.map((p) => p.x);
+      const ys = pts.map((p) => p.y);
+      const w = Math.max(...xs) - Math.min(...xs);
+      const d = Math.max(...ys) - Math.min(...ys);
+      if (w > this.settings.fieldWidth + 0.5) out.push({ text: `This pass is ${w.toFixed(1)}″ wide, more than the ${this.settings.fieldWidth}″ the carriage can travel.` });
+      if (d > this.settings.throatDepth + 0.5) out.push({ text: `This pass is ${d.toFixed(1)}″ deep, more than the ${this.settings.throatDepth}″ throat.` });
+    }
+    return out;
+  }
+
   async startPass() {
     const pass = this.plan.passes[this.currentPass];
     if (!this.driver || !this.connected) return this.toast('Connect to the machine first', 'warn');
@@ -728,6 +791,13 @@ export class App extends Emitter<AppEvents> {
     const pi = this.currentPass;
     const job = buildJob(pass, this.settings, (p) => this.toMachine(p, pi), this.startAt ?? undefined);
     if (!job.ops.length) return this.toast('This pass has nothing left to sew', 'warn');
+    // Safety: nothing is sewn until the row (or pass) is tied to the real quilt. No override.
+    const problems = this.sewProblems(pi, job);
+    if (problems.length) {
+      beep('error');
+      this.emit('blocked', problems);
+      return;
+    }
     this.activeJob = job;
     this.jobStitched = 0;
     this.lastStitched = 0;
@@ -930,6 +1000,7 @@ export class App extends Emitter<AppEvents> {
   /** Corner clicked on the screen (quilt coordinates). */
   addRowCornerAtScreen(q: Vec) {
     if (!this.rowMark) return;
+    this.rowMark.screen = true;
     this.addRowCorner(this.toMachine(q, this.rowMark.row));
   }
 
@@ -960,6 +1031,10 @@ export class App extends Emitter<AppEvents> {
     while (marks.length < m.row) marks.push(null);
     marks[m.row] = quad;
     el.params.marks = marks;
+    const by = (el.params.markedBy ?? []).slice();
+    while (by.length < m.row) by.push(null);
+    by[m.row] = m.screen ? 'screen' : 'needle';
+    el.params.markedBy = by;
     if (m.row === 0) this.project.quilt.width = Math.round(quadWidth(quad) * 100) / 100;
     this.rowMark = null;
     beep('done');
@@ -1098,4 +1173,32 @@ export function beep(kind: 'point' | 'done' | 'error') {
   } catch {
     // no sound available
   }
+}
+
+export interface SewProblem {
+  text: string;
+  fix?: { label: string; run: () => void };
+}
+
+function jobPoints(job: MachineJob): Vec[] {
+  const out: Vec[] = [];
+  for (const op of job.ops) {
+    if (op.kind === 'stitch') out.push(...op.points);
+    else if (op.kind === 'tie') out.push(op.at);
+    // travel moves are needle-up: the first one goes from wherever the needle is to the start
+  }
+  return out;
+}
+
+function distToPolygon(p: Vec, poly: Vec[]): number {
+  let best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+    best = Math.min(best, Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy)));
+  }
+  return best;
 }
