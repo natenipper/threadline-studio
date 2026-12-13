@@ -34,6 +34,12 @@ export class SimulatorDriver extends MachineDriver {
     this.opts = opts;
   }
 
+  /** The virtual machine's handle button (input 1, reads off when pressed like a pulled-up switch). */
+  pressHandle() {
+    this.emit('input', { number: 1, on: false });
+    setTimeout(() => this.emit('input', { number: 1, on: true }), 120);
+  }
+
   async connect() {
     this.setStatus({ state: 'connecting', message: 'Starting virtual machine…' });
     await new Promise((r) => setTimeout(r, 250));

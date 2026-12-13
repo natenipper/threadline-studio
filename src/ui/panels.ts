@@ -27,6 +27,8 @@ interface NumOpts {
   unit?: string;
   slider?: boolean;
   hint?: string;
+  /** Apply when the box is left or Enter is pressed, rather than on every keystroke. */
+  commit?: boolean;
 }
 
 export function numField(label: string, value: number, onInput: (v: number) => void, o: NumOpts = {}) {
@@ -41,7 +43,7 @@ export function numField(label: string, value: number, onInput: (v: number) => v
     if (range && from !== range) range.value = String(v);
     onInput(v);
   };
-  num.addEventListener('input', () => set(parseFloat(num.value), num));
+  num.addEventListener(o.commit ? 'change' : 'input', () => set(parseFloat(num.value), num));
   range?.addEventListener('input', () => set(parseFloat(range.value), range));
   return h(
     'label',
@@ -198,6 +200,12 @@ export function renderLayers(app: App, root: HTMLElement) {
         add('motif', 'target', 'One design placed exactly where you want it'),
       ),
       h(
+        'button',
+        { class: 'btn wide', onclick: () => app.startRowMarking(0), title: 'Mark the four corners of a row with the needle, enter the quilt length, and the rest of the quilt is laid out row by row' },
+        icon('layers', 16),
+        h('span', null, 'Row by row (mark corners)'),
+      ),
+      h(
         'div',
         { class: 'tool-hints' },
         btnTool(app, 'draw', 'pen', 'Draw freehand'),
@@ -252,6 +260,10 @@ function describe(app: App, el: Element): string {
       return `${pat} · ${fmt(el.params.w, 1)}×${fmt(el.params.h, 1)}″`;
     case 'freehand':
       return `${el.params.origin} · ${el.params.paths.reduce((s, l) => s + l.length, 0)} points · ${tail}`;
+    case 'rows': {
+      const marked = el.params.marks.filter(Boolean).length;
+      return app.rows && el.visible ? `${pat} · ${app.rows.rows.length} rows · ${marked} marked · ${tail}` : `${pat} · mark row 1's corners to start`;
+    }
   }
 }
 
@@ -729,6 +741,10 @@ export function renderInspector(app: App, root: HTMLElement) {
       ];
       break;
     }
+    case 'rows': {
+      body = rowsPanel(app, rerender);
+      break;
+    }
     case 'freehand': {
       const p = el.params;
       const pts = p.paths.reduce((s, l) => s + l.length, 0);
@@ -886,6 +902,7 @@ export function renderSew(app: App, root: HTMLElement) {
     big,
     h('div', { class: 'speed' }, h('span', null, 'Speed'), speed, speedLbl),
     progress,
+    app.rowsElement || app.rowMark ? h('div', { class: 'rows-sew' }, ...rowsPanel(app, () => renderSew(app, root), true)) : null,
     section(
       'Position',
       h(
@@ -925,13 +942,15 @@ export function renderSew(app: App, root: HTMLElement) {
     ),
     section(
       'Capture from the machine',
-      h('p', { class: 'muted small' }, 'Use the head as a stylus: trace ditches, boundaries or teach a freehand design.'),
+      h('p', { class: 'muted small' }, 'Use the head as a stylus: trace ditches, boundaries or teach a freehand design. Move the needle to a point and press “Add needle point” (or the handle button) for each corner, then Finish.'),
       h(
         'div',
         { class: 'btn-row wrap' },
+        app.rowsElement ? null : btn('Row by row', () => app.startRowMarking(0), { icon: 'layers', kind: app.tool === 'rowCorners' ? 'on' : '' }),
         btn('Ditch line', () => app.setTool('ditch'), { icon: 'ditch', kind: app.tool === 'ditch' ? 'on' : '' }),
         btn('Boundary', () => app.setTool('boundary'), { icon: 'boundary', kind: app.tool === 'boundary' ? 'on' : '' }),
         btn('Add needle point', () => app.captureNeedlePoint(), { icon: 'needle', disabled: !app.connected || !(app.tool === 'ditch' || app.tool === 'boundary') }),
+        app.draft.length && (app.tool === 'ditch' || app.tool === 'boundary') ? h('span', { class: 'muted small' }, `${app.draft.length} point${app.draft.length > 1 ? 's' : ''}`) : null,
         app.draft.length ? btn('Finish', () => app.commitDraft(), { icon: 'check', kind: 'primary' }) : null,
       ),
       h(
@@ -942,6 +961,7 @@ export function renderSew(app: App, root: HTMLElement) {
           : btn('Teach (record head)', () => app.startTeach(), { icon: 'record', disabled: !app.connected }),
       ),
     ),
+    handleSection(app),
     section(
       'Passes',
       h(
@@ -995,4 +1015,184 @@ export function updateSewLive(app: App, root: HTMLElement) {
     r.children[1].textContent = `Y ${fmt(hq.y)}″`;
     r.children[2].textContent = app.machine.needleDown ? 'needle ↓' : 'needle ↑';
   }
+}
+
+// ------------------------------------------------------------------ row by row
+
+const CORNER_NAMES = ['first', 'second', 'third', 'fourth'];
+
+/** Row-by-row controls, shared by the Design inspector and the Sew console. */
+function rowsPanel(app: App, rerender: () => void, sewing = false): HTMLElement[] {
+  const el = app.rowsElement;
+  const m = app.rowMark;
+  const out: HTMLElement[] = [];
+
+  if (m) {
+    out.push(
+      section(
+        `Mark row ${m.row + 1}: corner ${Math.min(4, m.pts.length + 1)} of 4`,
+        h(
+          'div',
+          { class: 'corner-chips' },
+          CORNER_NAMES.map((_n, i) => h('span', { class: 'chip' + (i < m.pts.length ? ' ok' : i === m.pts.length ? ' cur' : '') }, i < m.pts.length ? '✓' : String(i + 1))),
+        ),
+        h(
+          'p',
+          { class: 'muted small' },
+          app.connected
+            ? `Move the needle to the ${CORNER_NAMES[m.pts.length] ?? ''} corner of the row and press the handle button, the button below, or M. Corners can be marked in any order.`
+            : 'Click the four corners of the row on the quilt picture. Connect to the machine to mark them with the needle instead.',
+        ),
+        h(
+          'div',
+          { class: 'btn-row' },
+          btn('Mark corner', () => app.captureNeedlePoint(), { icon: 'needle', kind: 'primary', disabled: !app.connected }),
+          btn('Undo', () => app.undoRowCorner(), { disabled: !m.pts.length }),
+          btn('Cancel', () => app.setTool('select'), { kind: 'ghost' }),
+        ),
+      ),
+    );
+  }
+
+  if (!el) {
+    if (!m)
+      out.push(
+        section(
+          'Row by row',
+          h('p', { class: 'muted small' }, 'Like Creative Studio: mark the four corners of the first row with the needle, enter the quilt length, and the rest of the quilt is laid out. After each row, advance the quilt and mark the next row’s corners so the pattern fits exactly.'),
+          h('div', { class: 'btn-row' }, btn('Mark row 1 corners', () => app.startRowMarking(0), { icon: 'needle', kind: 'primary' })),
+        ),
+      );
+    return out;
+  }
+
+  const p = el.params;
+  const lay = app.rows;
+  const q = app.project.quilt;
+  const done = new Set(app.project.progress.completedPasses);
+  const ed = (k: string, fn: () => void) => edit(app, 'rows' + k, fn, 'rows');
+  const after = (fn: () => void) => () => {
+    fn();
+    rerender();
+  };
+
+  // what to do next
+  if (!m) {
+    const cur = app.currentPass;
+    const curRow = lay?.rows[cur];
+    let next: HTMLElement;
+    if (!lay) next = h('p', null, 'Start by marking the four corners of the first row.');
+    else if (curRow && !curRow.marked && cur > 0)
+      next = h('p', null, `Advance the quilt, then mark row ${cur + 1}’s corners so the pattern lines up with row ${cur}.`);
+    else if (curRow && done.has(cur) && lay.rows[cur + 1])
+      next = h('p', null, `Row ${cur + 1} is sewn. Advance the quilt and mark row ${cur + 2}.`);
+    else if (curRow) next = h('p', null, `Row ${cur + 1} is ready to sew.`);
+    else next = h('p', null, 'All rows are laid out.');
+    const nextRow = curRow && done.has(cur) ? cur + 1 : curRow && !curRow.marked ? cur : null;
+    out.push(
+      section(
+        'Row by row',
+        h('div', { class: 'row-next' }, next),
+        h(
+          'div',
+          { class: 'btn-row wrap' },
+          !lay
+            ? btn('Mark row 1 corners', () => app.startRowMarking(0), { icon: 'needle', kind: 'primary' })
+            : nextRow !== null && lay.rows[nextRow]
+              ? btn(`Mark row ${nextRow + 1} corners`, () => app.startRowMarking(nextRow), { icon: 'needle', kind: 'primary' })
+              : null,
+          lay && curRow && !done.has(cur) && sewing
+            ? btn(`Row ${cur + 1} finished`, () => {
+                app.markPassDone(cur, true);
+                if (lay.rows[cur + 1]) app.setPass(cur + 1);
+              }, { icon: 'check', title: 'Use this when the row was sewn some other way (for example from Creative Studio)' })
+            : null,
+        ),
+      ),
+    );
+  }
+
+  out.push(
+    section(
+      'Pattern',
+      patternPicker(app, p.patternId, (id) => {
+        ed('pat', () => (p.patternId = id));
+        rerender();
+      }),
+      numField('Quilt length', q.height, (v) => ed('len', () => (q.height = Math.max(1, v))), { step: 0.5, unit: 'in', commit: true, hint: 'Top to bottom, the direction the quilt rolls' }),
+      numField('Repeats across', p.repeats || (lay?.repeats ?? 0), (v) => ed('rep', () => (p.repeats = Math.max(0.5, v))), {
+        step: 0.5,
+        min: 0.5,
+        commit: true,
+        hint: 'How many times the pattern repeats across the row',
+      }),
+      p.repeats ? h('div', { class: 'btn-row' }, btn('Fit repeats to the pattern shape', after(() => ed('rep', () => (p.repeats = 0))), { kind: 'ghost' })) : null,
+      numField('Stagger alternate rows', p.stagger, (v) => ed('stag', () => (p.stagger = Math.max(0, Math.min(1, v)))), { min: 0, max: 1, step: 0.05, unit: '×', commit: true }),
+      checkField('Flip alternate rows left-right', p.flipAltH, (v) => ed('fh', () => (p.flipAltH = v))),
+      checkField('Flip alternate rows upside down', p.flipAltV, (v) => ed('fv', () => (p.flipAltV = v))),
+      checkField('Sew alternate rows right to left', p.serpentine, (v) => ed('serp', () => (p.serpentine = v))),
+      selectField<'clip' | 'fit'>('Short last row', p.lastRow, [
+        ['clip', 'Cut the pattern off'],
+        ['fit', 'Squash the pattern to fit'],
+      ], (v) => {
+        ed('last', () => (p.lastRow = v));
+        rerender();
+      }),
+    ),
+  );
+
+  if (lay) {
+    out.push(
+      section(
+        `Rows (${lay.rows.length})`,
+        h('p', { class: 'muted small' }, `Row 1 is ${fmt(lay.width, 1)}″ wide and ${fmt(lay.rowHeight)}″ deep. Rows not marked yet copy the last marked row.`),
+        h(
+          'ol',
+          { class: 'pass-list clickable rows-list' },
+          lay.rows.map((r) =>
+            h(
+              'li',
+              { class: (r.index === app.currentPass ? 'cur ' : '') + (done.has(r.index) ? 'done' : ''), onclick: () => app.setPass(r.index) },
+              h('b', null, `${done.has(r.index) ? '✓ ' : ''}Row ${r.index + 1}`),
+              h('span', { class: r.marked ? 'ok' : 'muted' }, r.marked ? 'marked' : 'predicted'),
+              h('span', { class: 'muted' }, `${fmt(r.height)}″`),
+              iconBtn('needle', r.marked ? `Mark row ${r.index + 1} again` : `Mark row ${r.index + 1}`, () => app.startRowMarking(r.index), r.index > 0 && !p.marks[0]),
+              r.marked && r.index > 0 ? iconBtn('trash', 'Forget these corners', () => app.clearRowMarks(r.index)) : h('span'),
+            ),
+          ),
+        ),
+        h('div', { class: 'btn-row' }, btn('Start over', () => app.clearRowMarks(0), { kind: 'ghost', title: 'Forget all marked corners' })),
+      ),
+    );
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ handle button
+
+function handleSection(app: App) {
+  const s = app.settings;
+  const sim = app.settings.driver === 'simulator';
+  return section(
+    'Handle button',
+    sim
+      ? h('p', { class: 'muted small' }, 'The virtual machine’s handle button is the M key or “Mark corner”.')
+      : h(
+          'p',
+          { class: 'muted small' },
+          s.handleInput !== null
+            ? `Learned: controller input ${s.handleInput}. Pressing it marks the next point.`
+            : 'Teach Threadline which button on the handles marks points: press Learn, then press the button once.',
+        ),
+    sim
+      ? null
+      : h(
+          'div',
+          { class: 'btn-row' },
+          app.learningHandle
+            ? btn('Waiting for the button… (cancel)', () => app.learnHandle(false), { kind: 'on' })
+            : btn(s.handleInput !== null ? 'Learn again' : 'Learn handle button', () => app.learnHandle(true), { icon: 'target', disabled: !app.connected }),
+          s.handleInput !== null ? btn('Forget', () => app.forgetHandle(), { kind: 'ghost' }) : null,
+        ),
+  );
 }

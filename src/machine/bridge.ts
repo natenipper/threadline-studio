@@ -26,6 +26,7 @@ export type BridgeMessage =
   | { type: 'progress'; jobId: string; opIndex: number; stitched: number }
   | { type: 'done'; jobId: string; completed: boolean }
   | { type: 'log'; message: string }
+  | { type: 'input'; number: number; on: boolean }
   | { type: 'error'; message: string };
 
 export class BridgeDriver extends MachineDriver {
@@ -111,6 +112,9 @@ export class BridgeDriver extends MachineDriver {
         break;
       case 'log':
         this.log(msg.message);
+        break;
+      case 'input':
+        if (typeof msg.number === 'number') this.emit('input', { number: msg.number, on: !!msg.on });
         break;
       case 'error':
         this.setStatus({ state: 'error', message: msg.message });

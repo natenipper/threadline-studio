@@ -20,10 +20,14 @@ screen next to the machine.
 `bridge/statler-listen.ps1` runs on the Windows computer that is wired to a
 Gammill Statler controller (tested design: Mod G2, Galil-based, at
 `192.168.0.100` on the "Statler" network cable). It reads the needle position
-with the controller's read-only `TP` (Tell Position) query and shares it over
-the network, so Threadline Studio on a laptop shows the needle live.
+with the controller's read-only `TP` (Tell Position) query, and the on/off
+input lines with the read-only `TI` (Tell Inputs) query so the button on the
+handles can be used to mark points. It shares both over the network, so
+Threadline Studio on a laptop shows the needle live.
 
 * It never sends any other command, and refuses all sew / jog / move requests.
+* Input changes are printed in its window ("input 5 is now off"), which shows
+  which line the handle button is on. `-NoInputs` turns input reading off.
   Sewing stays in Creative Studio, which can stay connected at the same time.
 * Start it by double-clicking `bridge/start-statler-listen.bat`. The window
   shows the address to enter in Threadline Studio (Machine → Network bridge),
@@ -48,6 +52,17 @@ Works in any modern browser; USB serial needs Chrome or Edge. Your work is
 autosaved in the browser, and projects can be saved and opened as files.
 
 ## What it does
+
+**Row by row (like Creative Studio)**
+- Mark the four corners of the first row with the needle (handle button,
+  the "Mark corner" button or the M key), in any order, or click them on screen.
+- Enter the quilt length: the rest of the quilt is laid out in rows of the
+  same depth; a small leftover is folded into the last row, a big one makes
+  a short last row (pattern cut off or squashed, your choice).
+- After each row, advance the quilt and mark the next row's corners: the
+  pattern is fitted exactly to them, even when the row is a little crooked.
+- Repeats across, stagger, flip alternate rows, right-to-left on alternate rows.
+- Beeps on every marked point so you can work without looking at the screen.
 
 **Design**
 - Edge-to-edge (pantograph) rows: repeat width and row height, nesting

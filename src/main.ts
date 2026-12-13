@@ -148,6 +148,9 @@ function renderToolbar() {
   const extra: Partial<Record<Tool, string>> = {
     sewFrom: 'Click on the current pass where sewing should start.',
     alignPick: 'Click a reference spot you can find on the fabric (snaps to stitch lines).',
+    rowCorners: app.connected
+      ? 'Put the needle on a corner of the row and press the handle button (or M). Four corners, any order. Esc cancels.'
+      : 'Click the four corners of the row. Esc cancels.',
   };
   const t = TOOLS.find(([id]) => id === app.tool);
   const text = extra[app.tool] ?? (app.tool !== 'select' ? t?.[3] : '');
@@ -332,6 +335,12 @@ canvas.addEventListener('pointerdown', (e) => {
     case 'alignPick':
       app.setAlignQuiltPoint(q);
       return;
+    case 'rowCorners': {
+      const hq = app.connected ? app.headQuilt : null;
+      if (hq && Math.hypot(hq.x - q.x, hq.y - q.y) * app.view.scale < 10) app.captureNeedlePoint();
+      else app.addRowCornerAtScreen(q);
+      return;
+    }
   }
 });
 
@@ -468,7 +477,8 @@ window.addEventListener('keydown', (e) => {
       return;
     case 'Delete':
     case 'Backspace':
-      if (app.tool === 'ditch' || app.tool === 'boundary') {
+      if (app.tool === 'rowCorners') app.undoRowCorner();
+      else if (app.tool === 'ditch' || app.tool === 'boundary') {
         app.draft.pop();
         renderer.request();
       } else if (app.selectedId && app.mode === 'design') app.removeElement(app.selectedId);
@@ -499,6 +509,12 @@ window.addEventListener('keydown', (e) => {
       return;
     case 'b':
       app.setTool('boundary');
+      return;
+    case 'm':
+    case 'M':
+      // same as the button on the handles: mark the needle position
+      if (app.driver instanceof SimulatorDriver) app.driver.pressHandle();
+      else app.handleButton();
       return;
   }
   const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };

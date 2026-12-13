@@ -141,7 +141,12 @@ export function optimizeOrder(lines: Polyline[], start: Vec): Polyline[] {
 }
 
 export function makePlan(lines: Polyline[], s: MachineSettings): Plan {
-  const raw = assignPasses(lines, s.throatDepth);
+  const raw = assignPasses(lines, s.throatDepth).map((rp) => ({ top: rp.top, bottom: rp.top + s.throatDepth, lines: rp.items.map((i) => i.line) }));
+  return planFromBands(raw, s);
+}
+
+/** A plan whose passes are given directly, e.g. one pass per marked row. */
+export function planFromBands(raw: { top: number; bottom: number; lines: Polyline[] }[], s: MachineSettings): Plan {
   const warnings: string[] = [];
   let stitchLength = 0;
   let travelLength = 0;
@@ -149,7 +154,7 @@ export function makePlan(lines: Polyline[], s: MachineSettings): Plan {
   let prevTop = raw.length ? raw[0].top : 0;
   let at: Vec | null = null;
   const passes: Pass[] = raw.map((rp, index) => {
-    let paths = rp.items.map((i) => i.line);
+    let paths = rp.lines.filter((l) => l.length >= 2);
     if (s.optimizeOrder) paths = optimizeOrder(paths, at ?? paths[0]?.[0] ?? { x: 0, y: rp.top });
     const len = paths.reduce((a, l) => a + polylineLength(l), 0);
     const b = boundsOf(paths);
@@ -170,7 +175,7 @@ export function makePlan(lines: Polyline[], s: MachineSettings): Plan {
     const pass: Pass = {
       index,
       bandTop: rp.top,
-      bandBottom: rp.top + s.throatDepth,
+      bandBottom: rp.bottom,
       paths,
       stitchLength: len,
       advanceBefore: index === 0 ? 0 : rp.top - prevTop,

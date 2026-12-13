@@ -1,5 +1,5 @@
 import { App } from '../app';
-import { Polyline, Vec } from '../core/geometry';
+import { Polyline, Vec, apply, invert } from '../core/geometry';
 import { borderSides } from '../core/layout';
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -56,6 +56,17 @@ export class Renderer {
     }
     c.stroke();
     c.setLineDash([]);
+  }
+
+  /** Small text next to a point, constant size on screen. */
+  private label(text: string, p: Vec, color: string) {
+    const c = this.ctx;
+    const s = this.app.view.scale;
+    c.save();
+    c.font = `${11 / s}px system-ui, sans-serif`;
+    c.fillStyle = color;
+    c.fillText(text, p.x + 4 / s, p.y + 13 / s);
+    c.restore();
   }
 
   private dot(p: Vec, r: number, fill: string, stroke?: string) {
@@ -182,7 +193,7 @@ export class Renderer {
         if (start) this.dot(start, 6, '#21c37b', '#fff');
       }
       // reachable field rectangle for current pass
-      if (cur) {
+      if (cur && !app.rows) {
         this.stroke(
           [
             [
@@ -203,6 +214,24 @@ export class Renderer {
         const ref = app.align[k].quilt;
         if (ref) this.dot(ref, 7, app.align[k].machine ? '#21c37b' : '#f0a030', '#fff');
       }
+    }
+
+    // row-by-row corners
+    if (app.rows) {
+      for (const r of app.rows.rows) {
+        const toQ = invert(app.machineMat(r.index));
+        const pts = [r.quad.tl, r.quad.tr, r.quad.br, r.quad.bl, r.quad.tl].map((p) => apply(toQ, p));
+        const cur = sew && r.index === app.currentPass;
+        this.stroke([pts], r.marked ? (cur ? '#21c37b' : 'rgba(33,195,123,0.6)') : 'rgba(80,140,255,0.45)', cur ? 2 : 1.2, r.marked ? undefined : [5, 4]);
+        if (r.marked) for (const p of pts.slice(0, 4)) this.dot(p, 3, '#21c37b');
+        this.label(`Row ${r.index + 1}`, pts[0], r.marked ? '#1a9c62' : 'rgba(60,90,160,0.9)');
+      }
+    }
+    if (app.rowMark) {
+      const toQ = invert(app.rowMarkMat(app.rowMark.row));
+      const pts = app.rowMark.pts.map((p) => apply(toQ, p));
+      if (pts.length > 1) this.stroke([pts], '#f0a030', 2, [6, 4]);
+      for (const p of pts) this.dot(p, 6, '#f0a030', '#fff');
     }
 
     // tool drafts

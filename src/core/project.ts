@@ -1,5 +1,6 @@
 import { Polyline, Vec } from './geometry';
 import { Pattern } from './patterns';
+import { RowsParams } from './rows';
 
 export interface QuiltSpec {
   width: number; // inches, across the frame
@@ -83,7 +84,8 @@ export type Element =
   | (ElementBase & { type: 'block'; params: BlockParams })
   | (ElementBase & { type: 'border'; params: BorderParams })
   | (ElementBase & { type: 'motif'; params: MotifParams })
-  | (ElementBase & { type: 'freehand'; params: FreehandParams });
+  | (ElementBase & { type: 'freehand'; params: FreehandParams })
+  | (ElementBase & { type: 'rows'; params: RowsParams });
 
 export type ElementType = Element['type'];
 
@@ -178,6 +180,13 @@ export function defaultElement(type: ElementType, q: QuiltSpec): Element {
       };
     case 'freehand':
       return { ...base, type, name: 'Freehand', params: { paths: [], origin: 'drawn' } };
+    case 'rows':
+      return {
+        ...base,
+        type,
+        name: 'Row by row',
+        params: { patternId: 'meander', repeats: 0, stagger: 0, flipAltH: false, flipAltV: false, serpentine: true, lastRow: 'clip', marks: [] },
+      };
   }
 }
 
@@ -187,4 +196,5 @@ export const ELEMENT_LABELS: Record<ElementType, string> = {
   border: 'Border',
   motif: 'Motif',
   freehand: 'Freehand',
+  rows: 'Row by row',
 };

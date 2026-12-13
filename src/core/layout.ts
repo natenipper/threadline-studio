@@ -22,6 +22,7 @@ import {
   Vec,
 } from './geometry';
 import { BUILT_IN_PATTERNS, Pattern } from './patterns';
+import { rowLayout, rowOffset, rowPaths } from './rows';
 import { BlockParams, BorderParams, E2EParams, Element, MotifParams, Project, QuiltSpec } from './project';
 
 export type PatternLookup = (id: string) => Pattern | undefined;
@@ -209,7 +210,7 @@ export function knockoutShape(p: MotifParams): Polyline | null {
 }
 
 export function knockoutsFor(el: Element, project: Project): { shape: Polyline; echo: boolean }[] {
-  if (el.type === 'motif' || el.type === 'freehand') return [];
+  if (el.type === 'motif' || el.type === 'freehand' || el.type === 'rows') return [];
   const out: { shape: Polyline; echo: boolean }[] = [];
   for (const e of project.elements) {
     if (!e.visible || e.type !== 'motif' || e.id === el.id) continue;
@@ -270,7 +271,19 @@ function layoutRaw(el: Element, project: Project, lookup: PatternLookup): Polyli
       return layoutMotif(el.params, pat);
     case 'freehand':
       return el.params.paths.filter((l) => l.length >= 2);
+    case 'rows':
+      return layoutRows(el.params, project.quilt, pat).flat();
   }
+}
+
+/** Row-by-row stitch lines in quilt coordinates, one list per row. */
+export function layoutRows(p: Extract<Element, { type: 'rows' }>['params'], q: QuiltSpec, pat: Pattern): Polyline[][] {
+  const lay = rowLayout(p, q.height, pat);
+  if (!lay) return [];
+  return lay.rows.map((r) => {
+    const o = rowOffset(lay, r);
+    return rowPaths(p, r, lay.repeats, pat).map((l) => l.map((pt) => ({ x: pt.x - o.x, y: pt.y - o.y })));
+  });
 }
 
 /** Layout cache keyed by element content so editing one element doesn't recompute all. */

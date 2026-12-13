@@ -38,6 +38,8 @@ type Events = {
   progress: MachineProgress;
   done: { jobId: string; completed: boolean };
   log: string;
+  /** A controller input (e.g. a button on the handles) changed. */
+  input: { number: number; on: boolean };
 };
 
 export class Emitter<E extends Record<string, unknown>> {

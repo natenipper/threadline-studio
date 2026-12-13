@@ -13,9 +13,10 @@ import {
   simplify,
   translate,
 } from './core/geometry';
-import { LayoutCache, PatternLookup, makeLookup } from './core/layout';
+import { LayoutCache, PatternLookup, layoutRows, makeLookup } from './core/layout';
 import { BUILT_IN_PATTERNS, Pattern } from './core/patterns';
-import { DEFAULT_SETTINGS, MachineJob, MachineSettings, Plan, buildJob, makePlan } from './core/planner';
+import { DEFAULT_SETTINGS, MachineJob, MachineSettings, Plan, buildJob, makePlan, planFromBands } from './core/planner';
+import { RowLayout, RowsParams, checkQuad, quadWidth, rowLayout, rowOffset, sortCorners } from './core/rows';
 import { Element, ElementType, Project, defaultElement, newProject, uid } from './core/project';
 import { Emitter, MachineDriver, MachineStatus, Move, jobMoves } from './machine/driver';
 import { BridgeDriver } from './machine/bridge';
@@ -23,7 +24,7 @@ import { SerialGcodeDriver } from './machine/serial-gcode';
 import { SimulatorDriver } from './machine/simulator';
 
 export type Mode = 'design' | 'sew';
-export type Tool = 'select' | 'pan' | 'draw' | 'ditch' | 'boundary' | 'sewFrom' | 'alignPick';
+export type Tool = 'select' | 'pan' | 'draw' | 'ditch' | 'boundary' | 'sewFrom' | 'alignPick' | 'rowCorners';
 export type DriverKind = 'simulator' | 'serial' | 'bridge';
 
 export interface Settings extends MachineSettings {
@@ -40,6 +41,9 @@ export interface Settings extends MachineSettings {
   threadColor: string;
   pauseOnBobbinEmpty: boolean;
   theme: 'dark' | 'light';
+  /** Controller input wired to the handle button (learned), and its level when not pressed. */
+  handleInput: number | null;
+  handleIdleOn: boolean;
 }
 
 export const DEFAULT_APP_SETTINGS: Settings = {
@@ -55,6 +59,8 @@ export const DEFAULT_APP_SETTINGS: Settings = {
   threadColor: '#d1495b',
   pauseOnBobbinEmpty: true,
   theme: 'dark',
+  handleInput: null,
+  handleIdleOn: true,
 };
 
 export interface View {
@@ -120,6 +126,16 @@ export class App extends Emitter<AppEvents> {
   private lastStitched = 0;
   teaching: Polyline | null = null;
   align: { a: AlignStep; b: AlignStep; picking: 'a' | 'b' | null } = { a: { quilt: null, machine: null }, b: { quilt: null, machine: null }, picking: null };
+
+  // row by row
+  /** Layout of the row-by-row element, when there is one. */
+  rows: RowLayout | null = null;
+  /** Corners being marked for a row (machine coordinates). */
+  rowMark: { row: number; pts: Vec[] } | null = null;
+  /** Waiting for the handle button to be pressed so its input can be learned. */
+  learningHandle = false;
+  /** Last level seen for each controller input. */
+  inputs = new Map<number, boolean>();
 
   constructor() {
     super();
@@ -225,8 +241,24 @@ export class App extends Emitter<AppEvents> {
   recompute() {
     this.paths.clear();
     for (const el of this.project.elements) this.paths.set(el.id, el.visible ? this.layout.get(el, this.project, this.lookup) : []);
-    const all = this.project.elements.flatMap((e) => this.paths.get(e.id) ?? []);
-    this.plan = makePlan(all, this.settings);
+    const rowsEl = this.rowsElement;
+    this.rows = null;
+    if (rowsEl) {
+      const pat = this.lookup(rowsEl.params.patternId);
+      this.rows = rowLayout(rowsEl.params, this.project.quilt.height, pat);
+      const perRow = pat ? layoutRows(rowsEl.params, this.project.quilt, pat) : [];
+      this.plan = planFromBands(
+        (this.rows?.rows ?? []).map((r, i) => ({ top: r.top, bottom: r.top + r.height, lines: perRow[i] ?? [] })),
+        this.settings,
+      );
+      const others = this.project.elements.filter((e) => e.visible && e !== rowsEl).length;
+      if (others) this.plan.warnings.push(`Row-by-row is on: only “${rowsEl.name}” is sewn. Hide it to sew the other ${others} layer${others > 1 ? 's' : ''}.`);
+      for (const r of this.rows?.rows ?? [])
+        if (r.height > this.settings.throatDepth + 0.5) this.plan.warnings.push(`Row ${r.index + 1} is ${r.height.toFixed(1)}″ deep, more than the ${this.settings.throatDepth}″ the head reaches.`);
+    } else {
+      const all = this.project.elements.flatMap((e) => this.paths.get(e.id) ?? []);
+      this.plan = makePlan(all, this.settings);
+    }
     if (this.currentPass >= this.plan.passes.length) this.currentPass = Math.max(0, this.plan.passes.length - 1);
     this.emit('plan', null);
   }
@@ -347,6 +379,7 @@ export class App extends Emitter<AppEvents> {
     if (this.tool === t) return;
     this.tool = t;
     this.draft = [];
+    if (t !== 'rowCorners') this.rowMark = null;
     this.emit('tool', null);
     this.emit('redraw', null);
   }
@@ -396,12 +429,16 @@ export class App extends Emitter<AppEvents> {
   // ---------------------------------------------------------------- machine
   /** Quilt → machine transform for a pass, including any alignment correction. */
   machineMat(passIndex = this.currentPass): Mat {
+    const aligned = this.alignments.get(passIndex);
+    if (aligned) return aligned;
+    const r = this.rows?.rows[passIndex] ?? (this.rows && this.rows.rows[this.rows.rows.length - 1]);
+    if (this.rows && r) {
+      const o = rowOffset(this.rows, r);
+      return translate(o.x, o.y);
+    }
     const pass = this.plan.passes[passIndex];
     const top = pass ? pass.bandTop : 0;
-    return (
-      this.alignments.get(passIndex) ??
-      compose(translate(0, -top), translate(this.settings.quiltOffsetX, this.settings.fieldOffsetY))
-    );
+    return compose(translate(0, -top), translate(this.settings.quiltOffsetX, this.settings.fieldOffsetY));
   }
   machineToQuilt(p: Vec, passIndex = this.currentPass): Vec {
     return apply(invert(this.machineMat(passIndex)), p);
@@ -425,6 +462,7 @@ export class App extends Emitter<AppEvents> {
     d.on('status', (st) => this.onStatus(st));
     d.on('progress', (p) => this.onProgress(p.jobId, p.stitched));
     d.on('done', (e) => this.onDone(e.jobId, e.completed));
+    d.on('input', (e) => this.onInput(e.number, e.on));
     d.on('log', (m) => {
       this.log.push(m);
       if (this.log.length > 200) this.log.shift();
@@ -527,7 +565,9 @@ export class App extends Emitter<AppEvents> {
       const next = this.plan.passes[passIndex + 1];
       if (next) {
         this.currentPass = passIndex + 1;
-        this.toast(`Pass ${passIndex + 1} finished. Advance the quilt ${next.advanceBefore.toFixed(2)}″, align, then start pass ${passIndex + 2}.`, 'ok');
+        if (this.rows)
+          this.toast(`Row ${passIndex + 1} finished. Advance the quilt, then mark row ${passIndex + 2}’s corners.`, 'ok');
+        else this.toast(`Pass ${passIndex + 1} finished. Advance the quilt ${next.advanceBefore.toFixed(2)}″, align, then start pass ${passIndex + 2}.`, 'ok');
       } else this.toast('Quilt finished! 🎉', 'ok');
     }
     this.emit('sew', null);
@@ -628,8 +668,164 @@ export class App extends Emitter<AppEvents> {
   /** Point captured from the needle position, for ditch / boundary tools. */
   captureNeedlePoint() {
     if (!this.connected) return this.toast('Connect to the machine to capture the needle position', 'warn');
+    if (this.tool === 'rowCorners') return this.addRowCorner({ ...this.machine.pos });
     this.draft.push(this.headQuilt);
+    beep('point');
+    this.emit('sew', null);
     this.emit('redraw', null);
+  }
+
+  // ---------------------------------------------------------------- handle button
+  private onInput(n: number, on: boolean) {
+    const simButton = this.driver instanceof SimulatorDriver && n === 1;
+    const before = this.inputs.get(n) ?? (simButton ? true : undefined);
+    this.inputs.set(n, on);
+    // the bridge reports every input once when connecting; that first report is not a press
+    if (before === undefined || before === on) return;
+    if (this.learningHandle) {
+      // the first input that changes while learning is the button; "before" is its resting level
+      this.learningHandle = false;
+      this.saveSettings({ handleInput: n, handleIdleOn: before ?? !on });
+      this.toast(`Handle button learned (controller input ${n}). Press it to mark points.`, 'ok');
+      this.emit('sew', null);
+      return;
+    }
+    const s = this.settings;
+    const learned = s.handleInput === n;
+    if (!simButton && !learned) return;
+    const pressed = on !== (simButton ? true : s.handleIdleOn);
+    if (pressed) this.handleButton();
+  }
+
+  /** The handle button was pressed: mark a point with whichever tool is waiting for one. */
+  handleButton() {
+    if (this.tool === 'rowCorners' || this.tool === 'ditch' || this.tool === 'boundary') return this.captureNeedlePoint();
+    if (this.align.a.quilt && !this.align.a.machine) return this.captureAlignMachine('a');
+    if (this.align.b.quilt && !this.align.b.machine) return this.captureAlignMachine('b');
+    this.toast('Handle button pressed. Choose “Mark row corners”, Boundary or Ditch line first, then press it at each point.', 'info');
+  }
+
+  learnHandle(on = true) {
+    this.learningHandle = on;
+    if (on) this.toast('Press the button on the handles once now…', 'info');
+    this.emit('sew', null);
+  }
+  forgetHandle() {
+    this.saveSettings({ handleInput: null });
+    this.emit('sew', null);
+  }
+
+  // ---------------------------------------------------------------- row by row
+  get rowsElement() {
+    return this.project.elements.find((e): e is Extract<Element, { type: 'rows' }> => e.type === 'rows' && e.visible);
+  }
+
+  /** Start marking the four corners of a row (by needle, handle button or clicking the screen). */
+  startRowMarking(row: number) {
+    if (!this.rowsElement) {
+      // row by row replaces the whole-quilt layouts; hide them so the picture shows what will be sewn
+      const hidden = this.project.elements.filter((e) => e.visible);
+      this.addElement('rows', () => hidden.forEach((e) => (e.visible = false)));
+      if (hidden.length) this.toast(`Hid ${hidden.length} other layer${hidden.length > 1 ? 's' : ''}: row by row sews only its own rows.`, 'info');
+    }
+    const el = this.rowsElement!;
+    if (row > 0 && !el.params.marks[0]) row = 0;
+    this.rowMark = { row, pts: [] };
+    this.tool = 'select';
+    this.setTool('rowCorners');
+    this.toast(
+      this.connected
+        ? `Row ${row + 1}: put the needle on each corner of the row and press the handle button (or “Mark corner” / M key). Any order.`
+        : `Row ${row + 1}: click the four corners on the screen (connect to the machine to mark them with the needle).`,
+      'info',
+    );
+  }
+
+  /** Machine → quilt transform used while marking a row that may not exist yet. */
+  rowMarkMat(row: number): Mat {
+    if (this.rows?.rows[row]) return this.machineMat(row);
+    if (this.rows) {
+      const last = this.rows.rows[this.rows.rows.length - 1];
+      return translate(this.rows.origin.x, this.rows.origin.y - (last.top + last.height));
+    }
+    return translate(this.settings.quiltOffsetX, this.settings.fieldOffsetY);
+  }
+
+  /** Corner clicked on the screen (quilt coordinates). */
+  addRowCornerAtScreen(q: Vec) {
+    if (!this.rowMark) return;
+    this.addRowCorner(apply(this.rowMarkMat(this.rowMark.row), q));
+  }
+
+  addRowCorner(machinePt: Vec) {
+    const m = this.rowMark;
+    if (!m) return;
+    if (m.pts.some((p) => dist(p, machinePt) < 0.25)) {
+      beep('error');
+      return this.toast('That is the same spot as a corner already marked. Move the needle to the next corner.', 'warn');
+    }
+    m.pts.push(machinePt);
+    this.emit('sew', null);
+    this.emit('redraw', null);
+    if (m.pts.length < 4) return beep('point');
+    const quad = sortCorners(m.pts);
+    const problem = checkQuad(quad, this.settings.throatDepth);
+    if (problem) {
+      m.pts = [];
+      beep('error');
+      this.toast(problem, 'error');
+      this.emit('sew', null);
+      this.emit('redraw', null);
+      return;
+    }
+    const el = this.rowsElement!;
+    this.checkpoint();
+    const marks = el.params.marks.slice();
+    while (marks.length < m.row) marks.push(null);
+    marks[m.row] = quad;
+    el.params.marks = marks;
+    if (m.row === 0) this.project.quilt.width = Math.round(quadWidth(quad) * 4) / 4;
+    this.rowMark = null;
+    beep('done');
+    this.alignments.delete(m.row);
+    this.setTool('select');
+    this.changed();
+    this.currentPass = m.row;
+    this.startAt = null;
+    const lay = this.rows!;
+    this.toast(
+      m.row === 0
+        ? `Row 1 marked: ${lay.width.toFixed(1)}″ × ${lay.rowHeight.toFixed(2)}″. ${lay.rows.length} rows fill the ${this.project.quilt.height}″ quilt length.`
+        : `Row ${m.row + 1} marked — the pattern now fits these corners.`,
+      'ok',
+    );
+    this.emit('sew', null);
+  }
+
+  undoRowCorner() {
+    this.rowMark?.pts.pop();
+    this.emit('sew', null);
+    this.emit('redraw', null);
+  }
+
+  /** Forget a row's marks so it goes back to the predicted shape. */
+  clearRowMarks(row: number) {
+    const el = this.rowsElement;
+    if (!el || !el.params.marks[row]) return;
+    this.checkpoint();
+    if (row === 0) el.params.marks = [];
+    else el.params.marks = el.params.marks.map((q, i) => (i === row ? null : q));
+    this.changed();
+    this.emit('sew', null);
+  }
+
+  editRows(fn: (p: RowsParams) => void) {
+    const el = this.rowsElement;
+    if (!el) return;
+    this.checkpoint();
+    fn(el.params);
+    this.changed();
+    this.emit('sew', null);
   }
 
   // teach (record head movement into a design)
@@ -700,5 +896,29 @@ export class App extends Emitter<AppEvents> {
     if (m === 'sew') this.currentPass = this.firstOpenPass();
     this.emit('sew', null);
     this.emit('redraw', null);
+  }
+}
+
+// Short sounds so the quilter can hear a point was marked while looking at the machine.
+let audio: AudioContext | null = null;
+export function beep(kind: 'point' | 'done' | 'error') {
+  try {
+    audio ??= new AudioContext();
+    const tones = kind === 'point' ? [[880, 0]] : kind === 'done' ? [[880, 0], [1320, 0.14]] : [[220, 0], [220, 0.2]];
+    for (const [f, at] of tones) {
+      const o = audio.createOscillator();
+      const g = audio.createGain();
+      o.frequency.value = f;
+      o.type = kind === 'error' ? 'square' : 'sine';
+      const t = audio.currentTime + at;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.25, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+      o.connect(g).connect(audio.destination);
+      o.start(t);
+      o.stop(t + 0.13);
+    }
+  } catch {
+    // no sound available
   }
 }

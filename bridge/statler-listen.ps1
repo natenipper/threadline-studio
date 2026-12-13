@@ -5,8 +5,10 @@
 # Threadline Studio on other computers (for example a laptop on Wi-Fi), so the
 # needle shows live on their screen.
 #
-# SAFETY: this script only ever sends one command to the controller: "TP"
-# (Tell Position), which reads the motor positions and cannot move anything.
+# SAFETY: this script only ever sends two kinds of command to the controller,
+# both of which only read and cannot move anything:
+#   "TP"   Tell Position - reads the motor positions
+#   "TI n" Tell Inputs   - reads the on/off input lines (to see the handle button)
 # Every request from the app to sew, jog, move or change the needle is refused.
 #
 # Start it by double-clicking start-statler-listen.bat, or in PowerShell:
@@ -20,14 +22,18 @@ param(
   [double]$CountsPerInchY = 3523,          # measured: 10" toward the quilter = -35,230 counts
   [int]$SignX = 1,                         # count goes up as the head moves right
   [int]$SignY = -1,                        # count goes down as the head moves toward the quilter
-  [int]$PollMs = 40                        # how often to read the position (milliseconds)
+  [int]$PollMs = 40,                       # how often to read the position (milliseconds)
+  [switch]$NoInputs                        # do not read the input lines (handle button)
 )
 
 $ErrorActionPreference = 'Stop'
 $ascii = [Text.Encoding]::ASCII
 $utf8 = New-Object Text.UTF8Encoding($false)
 $inv = [Globalization.CultureInfo]::InvariantCulture
-$TP = $ascii.GetBytes("TP`r")   # the only bytes ever written to the controller
+# The only bytes ever written to the controller: read-only queries.
+$TP = $ascii.GetBytes("TP`r")
+$TI = @{}
+foreach ($bank in 0..3) { $TI[$bank] = $ascii.GetBytes("TI $bank`r") }
 
 function Connect-Controller {
   $t = New-Object Net.Sockets.TcpClient
@@ -36,10 +42,11 @@ function Connect-Controller {
   return $t
 }
 
-function Read-Position($tcp) {
+# Send one read-only query and return the answer text (without the final ":").
+function Query($tcp, [byte[]]$cmd) {
   $s = $tcp.GetStream()
   while ($s.DataAvailable) { [void]$s.ReadByte() }   # drop anything left over
-  $s.Write($TP, 0, $TP.Length)
+  $s.Write($cmd, 0, $cmd.Length)
   $text = ''
   $buf = New-Object byte[] 256
   $deadline = [DateTime]::UtcNow.AddMilliseconds(1500)
@@ -53,10 +60,25 @@ function Read-Position($tcp) {
       Start-Sleep -Milliseconds 2
     }
   }
-  if ($text.Contains('?')) { throw "The controller refused the position query ($($text.Trim()))" }
-  $line = $text -split "[`r`n:]+" | Where-Object { $_ -match ',' } | Select-Object -Last 1
+  if ($text.Contains('?')) { return $null }
+  return $text.Substring(0, $text.IndexOf(':'))
+}
+
+function Read-Position($tcp) {
+  $text = Query $tcp $TP
+  if ($null -eq $text) { throw 'The controller refused the position query' }
+  $line = $text -split "[`r`n]+" | Where-Object { $_ -match ',' } | Select-Object -Last 1
   if (-not $line) { throw "Unexpected answer: $($text.Trim())" }
   return ,([double[]]($line.Split(',') | ForEach-Object { [double]::Parse($_.Trim(), $inv) }))
+}
+
+# One bank of 8 inputs as a number 0-255, or $null if the controller has no such bank.
+function Read-Inputs($tcp, [int]$bank) {
+  $text = Query $tcp $TI[$bank]
+  if ($null -eq $text) { return $null }
+  $line = $text -split "[`r`n]+" | Where-Object { $_ -match '\d' } | Select-Object -Last 1
+  if (-not $line) { return $null }
+  return [int][double]::Parse($line.Trim(), $inv)
 }
 
 # ---------------------------------------------------------------- WebSocket server (no install needed)
@@ -138,6 +160,8 @@ function Handle-Message($client, [string]$json) {
   switch ($msg.type) {
     'hello' {
       Send-Text $client '{"type":"welcome","machine":"Gammill Statler (listen-only)","protocol":1,"caps":{"sew":false,"jog":false,"moveTo":false,"needle":false,"handPosition":true,"speedOverride":false}}'
+      # current input levels, so the app knows what "not pressed" looks like
+      foreach ($k in @($script:levels.Keys)) { Send-Text $client (Input-Json $k $script:levels[$k]) }
       Write-Host "  $($client.Name) connected"
     }
     'run' {
@@ -149,6 +173,10 @@ function Handle-Message($client, [string]$json) {
       Send-Text $client '{"type":"log","message":"Ignored: this bridge is listen-only and never moves the machine."}'
     }
   }
+}
+
+function Input-Json([int]$n, [bool]$on) {
+  return '{"type":"input","number":' + $n + ',"on":' + $(if ($on) { 'true' } else { 'false' }) + '}'
 }
 
 # ---------------------------------------------------------------- console safety
@@ -173,6 +201,8 @@ $listener.Start()
 $clients = New-Object System.Collections.ArrayList
 $ctl = $null
 $lastErr = ''
+$banks = @()                       # input banks this controller answers
+$script:levels = @{}               # input number -> on/off
 $nextTitle = [DateTime]::UtcNow
 
 # This computer's own addresses on other networks (Wi-Fi etc.), for the laptop to connect to
@@ -204,13 +234,35 @@ try {
     }
 
     $status = $null
+    $changes = @()
     try {
       if (-not $ctl -or -not $ctl.Connected) {
         $ctl = Connect-Controller
         Write-Host "Connected to the controller at $Controller" -ForegroundColor Green
         $lastErr = ''
+        $banks = @()
+        if (-not $NoInputs) {
+          foreach ($bank in 0..3) { if ($null -ne (Read-Inputs $ctl $bank)) { $banks += $bank } }
+          if ($banks) { Write-Host "Watching input lines $(($banks | ForEach-Object { "$($_ * 8 + 1)-$($_ * 8 + 8)" }) -join ', ') for the handle button." }
+          else { Write-Host 'This controller did not report any input lines.' -ForegroundColor Yellow }
+        }
       }
       $v = Read-Position $ctl
+      $changes = @()
+      foreach ($bank in $banks) {
+        $bits = Read-Inputs $ctl $bank
+        if ($null -eq $bits) { continue }
+        for ($i = 0; $i -lt 8; $i++) {
+          $n = $bank * 8 + $i + 1
+          $on = (($bits -shr $i) -band 1) -eq 1
+          if (-not $script:levels.ContainsKey($n)) { $script:levels[$n] = $on }
+          elseif ($script:levels[$n] -ne $on) {
+            $script:levels[$n] = $on
+            $changes += (Input-Json $n $on)
+            Write-Host ("  input {0} is now {1}" -f $n, $(if ($on) { 'on' } else { 'off' })) -ForegroundColor DarkCyan
+          }
+        }
+      }
       $x = $SignX * $v[0] / $CountsPerInchX
       $y = $SignY * $v[1] / $CountsPerInchY
       if ([DateTime]::UtcNow -gt $nextTitle) {
@@ -231,7 +283,10 @@ try {
 
     foreach ($c in @($clients)) {
       $ok = $false
-      try { $ok = (Read-Client $c); if ($ok) { Send-Text $c $status } } catch { $ok = $false }
+      try {
+        $ok = (Read-Client $c)
+        if ($ok) { Send-Text $c $status; foreach ($m in $changes) { Send-Text $c $m } }
+      } catch { $ok = $false }
       if (-not $ok) { Write-Host "  $($c.Name) disconnected"; $c.Tcp.Close(); $clients.Remove($c) }
     }
     Start-Sleep -Milliseconds $PollMs

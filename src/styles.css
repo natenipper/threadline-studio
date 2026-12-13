@@ -1169,3 +1169,46 @@ canvas[data-tool='alignPick'] {
     display: none;
   }
 }
+
+/* row by row */
+.btn.wide {
+  width: 100%;
+  justify-content: center;
+  margin-top: 8px;
+}
+.corner-chips {
+  display: flex;
+  gap: 6px;
+  margin: 4px 0 8px;
+}
+.corner-chips .chip {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  border: 2px solid var(--line, rgba(127, 127, 127, 0.35));
+  color: var(--muted, #888);
+}
+.corner-chips .chip.ok {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
+}
+.corner-chips .chip.cur {
+  border-color: #f0a030;
+  color: #f0a030;
+}
+.row-next p {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.rows-list li {
+  grid-template-columns: 1fr auto auto auto auto;
+  align-items: center;
+}
+.rows-list .ok {
+  color: var(--ok);
+}
