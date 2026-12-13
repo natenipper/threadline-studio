@@ -2,7 +2,7 @@ import { App, DriverKind, POINT_TOOLS, Settings } from '../app';
 import { importByName } from '../core/importers';
 import { normalizePattern, Pattern } from '../core/patterns';
 import { formatDuration } from '../core/planner';
-import { DEFAULT_BASTE, naturalRepeats } from '../core/rows';
+import { naturalRepeats } from '../core/rows';
 import { ELEMENT_LABELS, Element, ElementType } from '../core/project';
 import { SerialGcodeDriver } from '../machine/serial-gcode';
 import { $, clear, fmt, h, icon, patternThumb, pickFile } from './dom';
@@ -350,7 +350,7 @@ function patternCard(app: App, p: Pattern, on: boolean) {
 }
 
 async function importPattern(app: App) {
-  const f = await pickFile('.svg,.dxf,.plt,.hpgl,.hgl');
+  const f = await pickFile('.qli,.svg,.dxf,.plt,.hpgl,.hgl');
   if (!f) return;
   try {
     const paths = importByName(f.name, await f.text());
@@ -785,13 +785,6 @@ export function renderInspector(app: App, root: HTMLElement) {
       const p = el.params;
       const pts = p.paths.reduce((s, l) => s + l.length, 0);
       body = [
-        p.spi !== undefined
-          ? section(
-              'Basting',
-              numField('Stitches per inch', p.spi, (v) => ed('fspi', () => (p.spi = Math.max(1, Math.min(20, v)))), { step: 1, unit: 'spi', commit: true }),
-              h('p', { class: 'muted small' }, 'Sewn first in its row, with its own stitch length.'),
-            )
-          : null,
         section(
           'Freehand line',
           h('p', { class: 'muted small' }, `${p.paths.length} line(s), ${pts} points, origin: ${p.origin}. Drag it on the quilt to move it.`),
@@ -993,7 +986,6 @@ export function renderSew(app: App, root: HTMLElement) {
         btn('Ditch line', () => app.setTool('ditch'), { icon: 'ditch', kind: app.tool === 'ditch' ? 'on' : '' }),
         btn('Boundary', () => app.setTool('boundary'), { icon: 'boundary', kind: app.tool === 'boundary' ? 'on' : '' }),
         btn('Custom area', () => app.setTool('area'), { icon: 'target', kind: app.tool === 'area' ? 'on' : '' }),
-        btn('Baste line', () => app.setTool('baste'), { icon: 'needle', kind: app.tool === 'baste' ? 'on' : '' }),
         btn('Add needle point', () => app.captureNeedlePoint(), { icon: 'needle', disabled: !app.connected || !POINT_TOOLS.includes(app.tool) }),
         app.draft.length && POINT_TOOLS.includes(app.tool) ? h('span', { class: 'muted small' }, `${app.draft.length} point${app.draft.length > 1 ? 's' : ''}`) : null,
         app.draft.length ? btn('Finish', () => app.commitDraft(), { icon: 'check', kind: 'primary' }) : null,
@@ -1006,6 +998,7 @@ export function renderSew(app: App, root: HTMLElement) {
           : btn('Teach (record head)', () => app.startTeach(), { icon: 'record', disabled: !app.connected }),
       ),
     ),
+    basteSection(app, canSew),
     handleSection(app),
     section(
       'Passes',
@@ -1199,17 +1192,11 @@ function rowsPanel(app: App, rerender: () => void, sewing = false): HTMLElement[
       checkField('Flip alternate rows left-right', p.flipAltH, (v) => ed('fh', () => (p.flipAltH = v))),
       checkField('Flip alternate rows upside down', p.flipAltV, (v) => ed('fv', () => (p.flipAltV = v))),
       checkField('Sew alternate rows right to left', p.serpentine, (v) => ed('serp', () => (p.serpentine = v))),
-      checkField('Baste the quilt edges', (p.baste ?? DEFAULT_BASTE).on, (v) => {
-        ed('bon', () => (p.baste = { ...(p.baste ?? DEFAULT_BASTE), on: v }));
+      checkField('Equal rows (fill the quilt length exactly)', p.evenRows !== false, (v) => {
+        ed('even', () => (p.evenRows = v));
         rerender();
-      }, 'Top edge in row 1, both sides in every row, bottom in the last row, sewn before the pattern'),
-      (p.baste ?? DEFAULT_BASTE).on
-        ? [
-            numField('Basting stitches per inch', p.baste.spi, (v) => ed('bspi', () => (p.baste = { ...p.baste, spi: Math.max(1, Math.min(20, v)) })), { step: 1, unit: 'spi', commit: true }),
-            numField('Basting in from the edge', p.baste.inset, (v) => ed('bin', () => (p.baste = { ...p.baste, inset: Math.max(0, v) })), { step: 0.125, unit: 'in', commit: true }),
-          ]
-        : null,
-      selectField<'clip' | 'fit'>('Short last row', p.lastRow, [
+      }, 'All rows the same depth, chosen so they add up to the quilt length: no short last row'),
+      p.evenRows !== false ? null : selectField<'clip' | 'fit'>('Short last row', p.lastRow, [
         ['clip', 'Cut the pattern off'],
         ['fit', 'Squash the pattern to fit'],
       ], (v) => {
@@ -1272,5 +1259,40 @@ function handleSection(app: App) {
             : btn(s.handleInput !== null ? 'Learn again' : 'Learn handle button', () => app.learnHandle(true), { icon: 'target', disabled: !app.connected }),
           s.handleInput !== null ? btn('Forget', () => app.forgetHandle(), { kind: 'ghost' }) : null,
         ),
+  );
+}
+
+// ------------------------------------------------------------------ basting
+
+function basteSection(app: App, canSew: boolean) {
+  const on = app.tool === 'baste';
+  const n = app.bastePts.length;
+  return section(
+    'Baste the edges (start of the quilt)',
+    h(
+      'p',
+      { class: 'muted small' },
+      on
+        ? n === 0
+          ? 'Put the needle where the line starts and press the handle button (or M).'
+          : n === 1
+            ? 'Now move to the end of the straight line and press again.'
+            : `${n} points marked. Sew the line, or mark another point to keep going.`
+        : 'Before the first row: across the top, down the right side (rolling as you go), across the bottom and back up the left side. Mark the ends of each straight run with the needle and sew it with long stitches.',
+    ),
+    numField('Basting stitches per inch', app.settings.basteSpi, (v) => app.saveSettings({ basteSpi: Math.max(1, Math.min(20, v)) }), { step: 1, unit: 'spi', commit: true }),
+    h(
+      'div',
+      { class: 'btn-row wrap' },
+      on
+        ? [
+            btn('Mark point', () => app.captureNeedlePoint(), { icon: 'needle', disabled: !app.connected }),
+            btn('Sew line', () => void app.sewBaste(), { icon: 'play', kind: 'primary', disabled: n < 2 || !canSew || !app.connected }),
+            btn('New line', () => app.newBasteLine(), { title: 'After rolling the quilt, start again from a new point', disabled: !n }),
+            btn('Done', () => app.setTool('select'), { kind: 'ghost' }),
+          ]
+        : btn('Start basting', () => app.startBaste(), { icon: 'needle' }),
+    ),
+    !canSew && on ? h('p', { class: 'muted small' }, 'Listen-only: you can mark the points, but sewing waits until Threadline can drive the machine. Until then, baste with Creative Studio or the machine’s own stitch regulator.') : null,
   );
 }

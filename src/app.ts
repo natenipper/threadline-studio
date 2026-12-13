@@ -15,8 +15,8 @@ import {
 } from './core/geometry';
 import { LayoutCache, PatternLookup, applyKnockouts, insideRect, layoutRows, makeLookup } from './core/layout';
 import { BUILT_IN_PATTERNS, Pattern } from './core/patterns';
-import { DEFAULT_SETTINGS, MachineJob, MachineSettings, Plan, buildJob, clipToBand, makePlan, planFromBands } from './core/planner';
-import { DEFAULT_BASTE, RowLayout, RowsParams, checkQuad, quadWidth, rowLayout, rowToMachine, rowToQuilt, sortCorners } from './core/rows';
+import { DEFAULT_SETTINGS, MachineJob, MachineSettings, Plan, buildJob, makePlan, planFromBands, splitIntoRows } from './core/planner';
+import { RowLayout, RowsParams, checkQuad, quadWidth, rowLayout, rowToMachine, rowToQuilt, sortCorners } from './core/rows';
 import { Element, ElementType, Project, defaultElement, newProject, uid } from './core/project';
 import { Emitter, MachineDriver, MachineStatus, Move, jobMoves } from './machine/driver';
 import { BridgeDriver } from './machine/bridge';
@@ -26,7 +26,7 @@ import { SimulatorDriver } from './machine/simulator';
 export type Mode = 'design' | 'sew';
 export type Tool = 'select' | 'pan' | 'draw' | 'ditch' | 'boundary' | 'area' | 'baste' | 'sewFrom' | 'alignPick' | 'rowCorners';
 /** Tools that collect points one at a time (clicks, needle, handle button). */
-export const POINT_TOOLS: Tool[] = ['ditch', 'boundary', 'area', 'baste'];
+export const POINT_TOOLS: Tool[] = ['ditch', 'boundary', 'area'];
 export type DriverKind = 'simulator' | 'serial' | 'bridge';
 
 export interface Settings extends MachineSettings {
@@ -43,6 +43,8 @@ export interface Settings extends MachineSettings {
   threadColor: string;
   pauseOnBobbinEmpty: boolean;
   theme: 'dark' | 'light';
+  /** Stitches per inch for basting (long stitches). */
+  basteSpi: number;
   /** Controller input wired to the handle button (learned), and its level when not pressed. */
   handleInput: number | null;
   handleIdleOn: boolean;
@@ -61,6 +63,7 @@ export const DEFAULT_APP_SETTINGS: Settings = {
   threadColor: '#d1495b',
   pauseOnBobbinEmpty: true,
   theme: 'dark',
+  basteSpi: 4,
   handleInput: null,
   handleIdleOn: true,
 };
@@ -136,6 +139,8 @@ export class App extends Emitter<AppEvents> {
   rowMark: { row: number; pts: Vec[] } | null = null;
   /** Waiting for the handle button to be pressed so its input can be learned. */
   learningHandle = false;
+  /** Basting: points marked with the needle (machine coordinates), sewn as straight lines. */
+  bastePts: Vec[] = [];
   /** Last level seen for each controller input. */
   inputs = new Map<number, boolean>();
 
@@ -164,7 +169,7 @@ export class App extends Emitter<AppEvents> {
       for (const e of p.elements)
         if (e.type === 'rows') {
           e.params.depth ??= 12;
-          e.params.baste ??= { ...DEFAULT_BASTE };
+          e.params.evenRows ??= true;
         }
       return p;
     }
@@ -250,31 +255,23 @@ export class App extends Emitter<AppEvents> {
     for (const el of this.project.elements) this.paths.set(el.id, el.visible ? this.layout.get(el, this.project, this.lookup) : []);
     const rowsEl = this.rowsElement;
     const visible = this.project.elements.filter((e) => e.visible);
-    const isBaste = (e: Element) => e.type === 'freehand' && !!e.params.spi;
-    const baste = visible.filter(isBaste).flatMap((e) => (this.paths.get(e.id) ?? []).map((line) => ({ line, spi: e.type === 'freehand' ? e.params.spi! : 0 })));
-    const others = visible.filter((e) => e !== rowsEl && !isBaste(e)).flatMap((e) => this.paths.get(e.id) ?? []);
+    const others = visible.filter((e) => e !== rowsEl).flatMap((e) => this.paths.get(e.id) ?? []);
     this.rows = null;
     if (rowsEl) {
-      // every row is one pass: its own pattern, plus whatever else falls in its band
+      // every row is one pass: its own pattern, plus its share of everything else
       // (borders, custom areas, motifs, ditch lines), so nothing needs a separate roll
       const pat = this.lookup(rowsEl.params.patternId) ?? BUILT_IN_PATTERNS[0];
       this.rows = rowLayout(rowsEl.params, this.project.quilt, pat, { x: this.settings.quiltOffsetX, y: this.settings.fieldOffsetY });
       const perRow = layoutRows(rowsEl.params, this.project.quilt, pat, insideRect(rowsEl, this.project));
-      const bSpi = rowsEl.params.baste?.spi ?? 4;
+      const deepest = Math.max(...this.rows.rows.map((r) => r.height));
+      const reach = Math.max(0, Math.min(1.5, (this.settings.throatDepth - deepest) / 2));
+      const shares = splitIntoRows(others, this.rows.rows, reach);
       this.plan = planFromBands(
-        this.rows.rows.map((r, i) => {
-          const y0 = r.top;
-          const y1 = r.top + r.height;
-          return {
-            top: y0,
-            bottom: y1,
-            lines: [...applyKnockouts(perRow[i]?.lines ?? [], rowsEl, this.project), ...clipToBand(others, y0, y1)],
-            baste: [
-              ...(perRow[i]?.baste ?? []).map((line) => ({ line, spi: bSpi })),
-              ...baste.flatMap((b) => clipToBand([b.line], y0, y1).map((line) => ({ line, spi: b.spi }))),
-            ],
-          };
-        }),
+        this.rows.rows.map((r, i) => ({
+          top: r.top,
+          bottom: r.top + r.height,
+          lines: [...applyKnockouts(perRow[i]?.lines ?? [], rowsEl, this.project), ...shares[i]],
+        })),
         this.settings,
       );
       if (visible.some((e) => e.type === 'e2e'))
@@ -282,7 +279,7 @@ export class App extends Emitter<AppEvents> {
       for (const r of this.rows.rows)
         if (r.height > this.settings.throatDepth + 0.5) this.plan.warnings.push(`Row ${r.index + 1} is ${r.height.toFixed(1)}″ deep, more than the ${this.settings.throatDepth}″ the head reaches.`);
     } else {
-      this.plan = makePlan(others, this.settings, baste);
+      this.plan = makePlan(others, this.settings);
     }
     if (this.currentPass >= this.plan.passes.length) this.currentPass = Math.max(0, this.plan.passes.length - 1);
     this.emit('plan', null);
@@ -402,6 +399,7 @@ export class App extends Emitter<AppEvents> {
 
   setTool(t: Tool) {
     if (this.tool === t) return;
+    if (this.tool === 'baste') this.bastePts = [];
     this.tool = t;
     this.draft = [];
     if (t !== 'rowCorners') this.rowMark = null;
@@ -429,13 +427,6 @@ export class App extends Emitter<AppEvents> {
         if (e.type === 'area') e.params.points = pts.slice();
       });
       this.toast('Custom area added. Other designs now stop at its edge; choose “Fill with a pattern” to quilt it too.', 'ok');
-    } else if (this.tool === 'baste' && pts.length >= 2) {
-      this.addElement('freehand', (e) => {
-        if (e.type !== 'freehand') return;
-        e.name = 'Baste line';
-        e.params = { paths: [pts.slice()], origin: 'baste', spi: 4 };
-      });
-      this.toast('Baste line added (4 stitches per inch, sewn first in its row)', 'ok');
     } else if (this.tool === 'draw' && pts.length >= 2) {
       this.addElement('freehand', (e) => {
         if (e.type !== 'freehand') return;
@@ -562,7 +553,8 @@ export class App extends Emitter<AppEvents> {
   private advanceTrail(stitched: number) {
     const t = this.trailState;
     if (!t || !this.activeJob) return;
-    const lines = this.trails.get(this.activeJob.passIndex)!;
+    const key = this.activeJob.baste ? -1 : this.activeJob.passIndex;
+    const lines = this.trails.get(key)!;
     const pi = this.activeJob.passIndex;
     const toQ = (p: Vec) => this.machineToQuilt(p, pi);
     const last = () => lines[lines.length - 1];
@@ -599,6 +591,17 @@ export class App extends Emitter<AppEvents> {
   private onDone(jobId: string, completed: boolean) {
     if (!this.activeJob || this.activeJob.id !== jobId) return;
     const passIndex = this.activeJob.passIndex;
+    if (this.activeJob.baste) {
+      this.activeJob = null;
+      if (completed) {
+        // carry on from where this line ended
+        this.bastePts = this.bastePts.slice(-1);
+        this.toast('Basting line sewn. Mark the next point, or roll the quilt and press “New line”.', 'ok');
+      }
+      this.emit('sew', null);
+      this.emit('redraw', null);
+      return;
+    }
     this.activeJob = null;
     this.startAt = null;
     if (completed) {
@@ -714,6 +717,7 @@ export class App extends Emitter<AppEvents> {
   captureNeedlePoint() {
     if (!this.connected) return this.toast('Connect to the machine to capture the needle position', 'warn');
     if (this.tool === 'rowCorners') return this.addRowCorner({ ...this.machine.pos });
+    if (this.tool === 'baste') return this.addBastePoint();
     this.draft.push(this.headQuilt);
     beep('point');
     this.emit('sew', null);
@@ -744,7 +748,7 @@ export class App extends Emitter<AppEvents> {
 
   /** The handle button was pressed: mark a point with whichever tool is waiting for one. */
   handleButton() {
-    if (this.tool === 'rowCorners' || POINT_TOOLS.includes(this.tool)) return this.captureNeedlePoint();
+    if (this.tool === 'rowCorners' || this.tool === 'baste' || POINT_TOOLS.includes(this.tool)) return this.captureNeedlePoint();
     if (this.align.a.quilt && !this.align.a.machine) return this.captureAlignMachine('a');
     if (this.align.b.quilt && !this.align.b.machine) return this.captureAlignMachine('b');
     this.toast('Handle button pressed. Choose “Mark row corners”, Custom area, Baste line, Boundary or Ditch line first, then press it at each point.', 'info');
@@ -757,6 +761,64 @@ export class App extends Emitter<AppEvents> {
   }
   forgetHandle() {
     this.saveSettings({ handleInput: null });
+    this.emit('sew', null);
+  }
+
+  // ---------------------------------------------------------------- basting
+  /**
+   * Basting at the start of a quilt: put the needle at a point and mark it,
+   * move along the edge and mark the next, then sew the straight line between
+   * them with long stitches. Keep going around the quilt, rolling it as needed;
+   * after rolling, start a new line from where the last one ended.
+   */
+  startBaste() {
+    this.bastePts = [];
+    this.tool = 'select';
+    this.setTool('baste');
+    this.toast('Basting: put the needle where the line starts and press the handle button (or M), then at the end of the straight line.', 'info');
+  }
+  addBastePoint() {
+    const p = { ...this.machine.pos };
+    const last = this.bastePts[this.bastePts.length - 1];
+    if (last && dist(last, p) < 0.1) return;
+    this.bastePts.push(p);
+    beep('point');
+    this.emit('sew', null);
+    this.emit('redraw', null);
+  }
+  /** Start a new basting line (for example after rolling the quilt). */
+  newBasteLine() {
+    this.bastePts = [];
+    this.emit('sew', null);
+    this.emit('redraw', null);
+  }
+  async sewBaste() {
+    const pts = this.bastePts;
+    if (pts.length < 2) return this.toast('Mark at least two points first', 'warn');
+    if (!this.driver || !this.connected) return this.toast('Connect to the machine first', 'warn');
+    if (!this.driver.caps.sew) return this.toast('This connection is listen-only. Baste with Creative Studio or the machine’s own stitch regulator for now.', 'warn');
+    if (this.machine.state !== 'idle') return this.toast('Machine is busy', 'warn');
+    const s = this.settings;
+    const dir = { x: pts[1].x - pts[0].x, y: pts[1].y - pts[0].y };
+    const len = Math.hypot(dir.x, dir.y) || 1;
+    const job: MachineJob = {
+      id: uid(),
+      passIndex: this.currentPass,
+      baste: true,
+      ops: [
+        { kind: 'travel', to: pts[0] },
+        { kind: 'tie', at: pts[0], dir: { x: dir.x / len, y: dir.y / len }, stitches: s.tieOffStitches, length: s.tieOffLength },
+        { kind: 'stitch', points: pts.slice(), source: { path: -1, fromSegment: 0 }, spi: s.basteSpi },
+        { kind: 'tie', at: pts[pts.length - 1], dir: { x: 0, y: 0 }, stitches: s.tieOffStitches, length: s.tieOffLength },
+      ],
+      stitchLength: pts.slice(1).reduce((a, p, i) => a + dist(pts[i], p), 0),
+    };
+    this.activeJob = job;
+    this.jobStitched = 0;
+    this.lastStitched = 0;
+    if (!this.trails.has(-1)) this.trails.set(-1, []);
+    this.trailState = { moves: jobMoves(job, this.machine.pos), i: 0, done: 0, partial: false, penDown: false };
+    await this.driver.run(job);
     this.emit('sew', null);
   }
 

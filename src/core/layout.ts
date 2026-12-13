@@ -23,7 +23,7 @@ import {
   Rect,
 } from './geometry';
 import { BUILT_IN_PATTERNS, Pattern } from './patterns';
-import { RowsParams, rowBaste, rowLayout, rowPaths } from './rows';
+import { RowsParams, rowLayout, rowPaths } from './rows';
 import { AreaParams, BlockParams, BorderParams, E2EParams, Element, MotifParams, Project, QuiltSpec } from './project';
 
 export type PatternLookup = (id: string) => Pattern | undefined;
@@ -277,9 +277,9 @@ function layoutRaw(el: Element, project: Project, lookup: PatternLookup): Polyli
 }
 
 /** Row-by-row stitch lines in quilt coordinates, per row: the pattern and any basting. */
-export function layoutRows(p: RowsParams, q: QuiltSpec, pat: Pattern, inside?: Rect | null): { lines: Polyline[]; baste: Polyline[] }[] {
+export function layoutRows(p: RowsParams, q: QuiltSpec, pat: Pattern, inside?: Rect | null): { lines: Polyline[] }[] {
   const lay = rowLayout(p, q, pat);
-  return lay.rows.map((r) => ({ lines: rowPaths(p, lay, r, pat, inside ?? undefined), baste: rowBaste(p, lay, r) }));
+  return lay.rows.map((r) => ({ lines: rowPaths(p, lay, r, pat, inside ?? undefined) }));
 }
 
 /** A custom area: optionally filled with its own pattern and stitched around. */

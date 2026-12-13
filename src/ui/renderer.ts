@@ -239,6 +239,11 @@ export class Renderer {
     for (const el of app.project.elements)
       if (el.visible && el.type === 'area' && el.params.points.length >= 3)
         this.stroke([[...el.params.points, el.params.points[0]]], '#e07b39', el.id === app.selectedId ? 2.2 : 1.4, [4, 3]);
+    if (app.bastePts.length) {
+      const pts = app.bastePts.map((p) => app.machineToQuilt(p));
+      if (pts.length > 1) this.stroke([pts], '#b07a2a', 2, [10, 6]);
+      for (const p of pts) this.dot(p, 5, '#b07a2a', '#fff');
+    }
     if (app.rowMark) {
       const row = app.rowMark.row;
       const pts = app.rowMark.pts.map((p) => app.machineToQuilt(p, row));
@@ -248,7 +253,7 @@ export class Renderer {
 
     // tool drafts
     if (app.draft.length) {
-      const col = app.tool === 'boundary' ? '#2f9e6b' : app.tool === 'area' ? '#e07b39' : app.tool === 'baste' ? '#b07a2a' : '#7c5cff';
+      const col = app.tool === 'boundary' ? '#2f9e6b' : app.tool === 'area' ? '#e07b39' : '#7c5cff';
       const pts = app.tool !== 'draw' && this.hover ? [...app.draft, this.hover] : app.draft;
       this.stroke([pts], col, 2, app.tool === 'draw' ? undefined : [6, 4]);
       if (app.tool !== 'draw') for (const p of app.draft) this.dot(p, 4, col);

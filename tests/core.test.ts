@@ -15,11 +15,11 @@ import {
   vec,
 } from '../src/core/geometry';
 import { applyKnockouts, layoutBlocks, layoutBorder, layoutE2E, layoutElement, layoutRows, makeLookup } from '../src/core/layout';
-import { checkQuad, rowBaste, rowLayout, rowPaths, rowToMachine, rowToQuilt, sortCorners, RowsParams } from '../src/core/rows';
+import { checkQuad, rowLayout, rowPaths, rowToMachine, rowToQuilt, sortCorners, RowsParams } from '../src/core/rows';
 import { BUILT_IN_PATTERNS, normalizePattern } from '../src/core/patterns';
-import { DEFAULT_SETTINGS, assignPasses, buildJob, makePlan, optimizeOrder, planFromBands, clipToBand } from '../src/core/planner';
+import { DEFAULT_SETTINGS, assignPasses, buildJob, makePlan, optimizeOrder, planFromBands, splitIntoRows } from '../src/core/planner';
 import { defaultElement, newProject } from '../src/core/project';
-import { parseDXF, parseHPGL, parsePathData, parseTransform } from '../src/core/importers';
+import { importByName, parseDXF, parseHPGL, parsePathData, parseQLI, parseTransform } from '../src/core/importers';
 import { jobToGcode } from '../src/machine/gcode';
 import { jobMoves } from '../src/machine/driver';
 import { SimulatorDriver } from '../src/machine/simulator';
@@ -281,7 +281,7 @@ describe('row by row', () => {
     { x: 10, y: 14 },
     { x: 70, y: 14.2 },
   ]);
-  const params = (marks: RowsParams['marks'], baste = false): RowsParams => ({
+  const params = (marks: RowsParams['marks'], evenRows = false): RowsParams => ({
     patternId: 'wave',
     repeats: 5,
     depth: 12,
@@ -290,7 +290,7 @@ describe('row by row', () => {
     flipAltV: false,
     serpentine: true,
     lastRow: 'clip',
-    baste: { on: baste, spi: 4, inset: 0.25 },
+    evenRows,
     marks,
   });
   const Q = (height: number) => ({ width: 60, height });
@@ -361,22 +361,36 @@ describe('row by row', () => {
     }
   });
 
-  it('bastes the top in row 1, the sides in every row and the bottom in the last', () => {
-    const p = params([quad], true);
-    const lay = rowLayout(p, Q(36), pat);
-    expect(lay.rows.length).toBe(3);
-    const ys = (i: number) => rowBaste(p, lay, lay.rows[i]).flat().map((v) => v.y);
-    expect(Math.min(...ys(0))).toBeCloseTo(0.25, 6);
-    expect(rowBaste(p, lay, lay.rows[1]).length).toBe(2); // two sides
-    expect(Math.max(...ys(2))).toBeCloseTo(36 - 0.25, 6);
+  it('can make all rows the same depth so they fill the length exactly', () => {
+    const lay = rowLayout(params([quad], true), Q(80), pat);
+    expect(lay.rows.length).toBe(7); // 80 / 12.1 = 6.6 -> 7 equal-ish rows
+    const later = lay.rows.slice(1).map((r) => r.height);
+    for (const h of later) expect(h).toBeCloseTo(later[0], 6);
+    const last = lay.rows[lay.rows.length - 1];
+    expect(last.top + last.height).toBeCloseTo(80, 6);
+    expect(last.patternScale).toBe(1);
   });
 
-  it('sews borders and custom areas a row at a time, with basting first', () => {
+  it('joins a wiggly border once per row, on the row line', () => {
+    // a line wiggling across y = 12 several times on its way down
+    const line = Array.from({ length: 201 }, (_, i) => ({ x: 2 + 0.6 * Math.sin(i / 3), y: i * 0.12 + Math.sin(i) * 0.8 }));
+    const rows = [{ top: 0, height: 12 }, { top: 12, height: 12 }];
+    const parts = splitIntoRows([line], rows, 1.5);
+    expect(parts[0].length).toBe(1);
+    expect(parts[1].length).toBe(1);
+    const end = parts[0][0][parts[0][0].length - 1];
+    expect(end.y).toBeCloseTo(12, 9);
+    expect(dist(end, parts[1][0][0])).toBeLessThan(1e-9);
+    // nothing dropped
+    const len = (ls: { x: number; y: number }[][]) => ls.reduce((a, l) => a + polylineLength(l), 0);
+    expect(len(parts.flat().map((l) => l))).toBeCloseTo(polylineLength(line), 6);
+  });
+
+  it('sews borders and custom areas a row at a time', () => {
     const project = newProject();
     const rows = project.elements[0];
     if (rows.type !== 'rows') throw new Error();
     rows.params.marks = [quad];
-    rows.params.baste.on = true;
     const border = defaultElement('border', project.quilt);
     const area = defaultElement('area', project.quilt);
     if (area.type === 'area') area.params.points = [{ x: 20, y: 20 }, { x: 40, y: 20 }, { x: 40, y: 40 }, { x: 20, y: 40 }];
@@ -388,8 +402,7 @@ describe('row by row', () => {
     const bands = lay.rows.map((r, i) => ({
       top: r.top,
       bottom: r.top + r.height,
-      lines: [...applyKnockouts(perRow[i].lines, rows, project), ...clipToBand(borderLines, r.top, r.top + r.height)],
-      baste: perRow[i].baste.map((line) => ({ line, spi: 4 })),
+      lines: [...applyKnockouts(perRow[i].lines, rows, project), ...splitIntoRows(borderLines, lay.rows, 1.5)[i]],
     }));
     const plan = planFromBands(bands, DEFAULT_SETTINGS);
     expect(plan.passes.length).toBe(lay.rows.length);
@@ -402,9 +415,25 @@ describe('row by row', () => {
     // nothing sewn inside the custom area (except along its edge)
     const inside = plan.passes.flatMap((ps) => ps.paths.flat()).filter((v) => v.x > 20.05 && v.x < 39.95 && v.y > 20.05 && v.y < 39.95);
     expect(inside.length).toBe(0);
-    // basting comes first in the job, at its own stitch length
-    const job = buildJob(plan.passes[0], DEFAULT_SETTINGS, (v) => v);
-    const firstStitch = job.ops.find((o) => o.kind === 'stitch');
-    expect(firstStitch && firstStitch.kind === 'stitch' && firstStitch.spi).toBe(4);
+  });
+});
+
+describe('QLI (Statler) import', () => {
+  it('reads straight moves and arcs, with y flipped to point down', () => {
+    const lines = parseQLI('#CAD2DMC\nCS\nVMXY\nVP 0,0\nVP 100,0\nCR 50,180,-180\nVE\nAMS\nEN\n');
+    expect(lines.length).toBe(1);
+    const l = lines[0];
+    expect(l[1]).toEqual({ x: 100, y: -0 });
+    // half circle of radius 50 from (100,0) to (200,0), bulging up in CAD = negative y here
+    expect(l[l.length - 1].x).toBeCloseTo(200, 6);
+    expect(Math.min(...l.map((p) => p.y))).toBeCloseTo(-50, 1);
+  });
+  it('starts a new line at a new sequence and is found by its contents', () => {
+    const text = 'CS\nVMXY\nVP 0,0\nVP 10,10\nVE\nCS\nVMXY\nVP 20,0\nVP 30,0\nVE\nEN';
+    expect(parseQLI(text).length).toBe(2);
+    expect(importByName('pattern.txt', text).length).toBe(2);
+  });
+  it('explains locked files', () => {
+    expect(() => parseQLI('\u0013\u00a7 binary')).toThrow(/locked/);
   });
 });

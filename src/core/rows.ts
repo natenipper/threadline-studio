@@ -21,15 +21,6 @@ export interface RowQuad {
   bl: Vec;
 }
 
-export interface BasteParams {
-  /** Baste the quilt edges: top in the first row, both sides in every row, bottom in the last. */
-  on: boolean;
-  /** Stitches per inch for basting (long stitches). */
-  spi: number;
-  /** Distance in from the marked edge. */
-  inset: number;
-}
-
 export interface RowsParams {
   patternId: string;
   /** Pattern repeats across the row; 0 = choose from the pattern's proportions. */
@@ -44,12 +35,11 @@ export interface RowsParams {
   serpentine: boolean;
   /** A short last row: cut the pattern off ('clip') or squash it to fit ('fit'). */
   lastRow: 'clip' | 'fit';
-  baste: BasteParams;
+  /** Make all rows the same depth so they fill the quilt length exactly (no short last row). */
+  evenRows: boolean;
   /** Marked corners per row (machine coordinates); null = not marked yet. */
   marks: (RowQuad | null)[];
 }
-
-export const DEFAULT_BASTE: BasteParams = { on: false, spi: 4, inset: 0.25 };
 
 export interface RowInfo {
   index: number;
@@ -127,10 +117,21 @@ export function rowLayout(p: RowsParams, quilt: { width: number; height: number 
   const L = quilt.height;
   let top = 0;
   let base = first;
+  // even rows: the number of rows that best fits the length, all the same depth
+  const evenCount = Math.max(1, Math.round(L / h1));
   for (let k = 0; k < 500; k++) {
     const m = p.marks[k] ?? null;
     const left = L - top;
     if (!m && left < h1 * 0.15) break;
+    if (!m && p.evenRows && k > 0) {
+      if (k >= evenCount && left < h1 * 0.15) break;
+      const height = left / Math.max(1, evenCount - k);
+      const quad = shorten(base, height / quadHeight(base));
+      rows.push({ index: k, quad, marked: false, top, height, patternScale: 1 });
+      top += height;
+      if (top >= L - 1e-6) break;
+      continue;
+    }
     let quad: RowQuad;
     let height: number;
     if (m) {
@@ -238,25 +239,6 @@ export function rowPaths(p: RowsParams, lay: RowLayout, row: RowInfo, pat: Patte
   return applyAll(toQuilt, lines).map((l) => densify(l, 0.5)).map((l) =>
     l.map((pt) => ({ x: Math.min(x1q, Math.max(x0q, pt.x)), y: Math.min(y1q, Math.max(y0q, pt.y)) })),
   );
-}
-
-/** Basting lines for one row along the quilt edges, in quilt coordinates. */
-export function rowBaste(p: RowsParams, lay: RowLayout, row: RowInfo): Polyline[] {
-  const b = p.baste ?? DEFAULT_BASTE;
-  if (!b.on) return [];
-  const i = Math.max(0, b.inset);
-  const W = lay.width;
-  const first = row.index === 0;
-  const last = row.index === lay.rows.length - 1;
-  const y0 = row.top + (first ? i : 0);
-  const y1 = row.top + row.height - (last ? i : 0);
-  const L = (x: number, y: number) => ({ x, y });
-  let lines: Polyline[];
-  if (first && last) lines = [[L(i, y0), L(W - i, y0), L(W - i, y1), L(i, y1), L(i, y0)]];
-  else if (first) lines = [[L(i, y1), L(i, y0), L(W - i, y0), L(W - i, y1)]];
-  else if (last) lines = [[L(i, y0), L(i, y1), L(W - i, y1), L(W - i, y0)]];
-  else lines = [[L(i, y0), L(i, y1)], [L(W - i, y1), L(W - i, y0)]];
-  return lines.map((l) => densify(l, 0.5));
 }
 
 function densify(l: Polyline, step: number): Polyline {

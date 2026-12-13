@@ -462,14 +462,81 @@ export function parseHPGL(text: string): Polyline[] {
   return out.map((l) => l.map((p) => vec(p.x / UNITS, -p.y / UNITS)));
 }
 
+/**
+ * Statler Stitcher / Creative Studio .qli patterns. These are plain text in
+ * Galil's motion command language (the controller in the Statler box):
+ *   #CAD2DMC          header
+ *   CS / VMXY / BGS   clear sequence, vector mode on X and Y, begin motion
+ *   VP x,y            straight move to an absolute point (relative to the start)
+ *   CR r,θ,Δθ         circular arc: radius, start angle, angle to turn (degrees)
+ *   LI dx,dy          straight move by a relative amount
+ *   VE / AMS / EN     end of sequence, wait, end of program
+ * Units cancel out because imported patterns are scaled to fit, and y points
+ * up as in CAD drawings. A new VM/CS sequence starts a new line. Files that are
+ * locked to one machine are encrypted and are not readable.
+ */
+export function parseQLI(text: string): Polyline[] {
+  const out: Polyline[] = [];
+  let cur: Polyline = [];
+  let at = vec(0, 0);
+  const flush = () => {
+    if (cur.length >= 2) out.push(cur);
+    cur = [];
+  };
+  const nums = (args: string) =>
+    args
+      .split(/[<>]/)[0]
+      .split(',')
+      .map((t) => parseFloat(t.trim()));
+  const add = (p: Vec) => {
+    if (!cur.length) cur.push(at);
+    const last = cur[cur.length - 1];
+    if (last.x !== p.x || last.y !== p.y) cur.push(p);
+    at = p;
+  };
+  for (const raw of text.split(/[\r\n;]+/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || line.startsWith("'") || /^(REM|NO)\b/i.test(line)) continue;
+    const m = /^([A-Z]{2})\s*(.*)$/i.exec(line);
+    if (!m) continue;
+    const cmd = m[1].toUpperCase();
+    const args = m[2];
+    if (cmd === 'VP') {
+      const [x, y] = nums(args);
+      if (Number.isFinite(x) && Number.isFinite(y)) add(vec(x, y));
+    } else if (cmd === 'LI') {
+      const [dx, dy] = nums(args);
+      if (Number.isFinite(dx) && Number.isFinite(dy)) add(vec(at.x + dx, at.y + dy));
+    } else if (cmd === 'CR') {
+      const [r, th, dth] = nums(args);
+      if (![r, th, dth].every(Number.isFinite)) continue;
+      const a0 = (th * Math.PI) / 180;
+      const da = (dth * Math.PI) / 180;
+      const c = vec(at.x - r * Math.cos(a0), at.y - r * Math.sin(a0));
+      const n = Math.max(2, Math.ceil(Math.abs(dth) / 6));
+      for (let k = 1; k <= n; k++) {
+        const a = a0 + (da * k) / n;
+        add(vec(c.x + r * Math.cos(a), c.y + r * Math.sin(a)));
+      }
+    } else if (cmd === 'VM' || cmd === 'CS' || cmd === 'VE' || cmd === 'EN') flush();
+  }
+  flush();
+  if (!out.length)
+    throw new Error('No stitch lines found. If this pattern was bought for one machine it is probably locked (encrypted) and can only be used there.');
+  // CAD y points up; the app's y points down toward the quilter
+  return out.map((l) => l.map((p) => vec(p.x, -p.y)));
+}
+
 export function importByName(name: string, text: string): Polyline[] {
   const ext = name.toLowerCase().split('.').pop() ?? '';
+  if (ext === 'qli') return parseQLI(text);
   if (ext === 'svg') return parseSVG(text);
   if (ext === 'dxf') return parseDXF(text);
   if (ext === 'plt' || ext === 'hpgl' || ext === 'hgl') return parseHPGL(text);
   // sniff
   if (/<svg[\s>]/i.test(text)) return parseSVG(text);
   if (/\bENTITIES\b/.test(text)) return parseDXF(text);
+  if (/^\s*VP\s*-?\d/m.test(text)) return parseQLI(text);
   if (/\b(IN|PU|PD)/.test(text)) return parseHPGL(text);
   throw new Error(`Unsupported file type: .${ext}`);
 }

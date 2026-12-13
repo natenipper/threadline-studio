@@ -132,7 +132,6 @@ const TOOLS: [Tool, string, string, string][] = [
   ['ditch', 'ditch', 'Stitch in the ditch (D)', 'Click points along a seam (or use “Add needle point”). Double-click or Enter to finish.'],
   ['boundary', 'boundary', 'Sewing boundary (B)', 'Click the corners of the area to quilt. Double-click or Enter to finish.'],
   ['area', 'target', 'Custom area (A)', 'Click around the area (or put the needle on each point and press the handle button). Other designs will stop at its edge. Double-click or Enter to finish.'],
-  ['baste', 'needle', 'Baste line', 'Click the points of a straight basting line (or use the needle and handle button). Enter to finish.'],
 ];
 
 function renderToolbar() {
@@ -153,6 +152,7 @@ function renderToolbar() {
     rowCorners: app.connected
       ? 'Put the needle on a corner of the row and press the handle button (or M). Four corners, any order. Esc cancels.'
       : 'Click the four corners of the row. Esc cancels.',
+    baste: 'Basting: put the needle on each end of a straight run and press the handle button (or M), then Sew line.',
   };
   const t = TOOLS.find(([id]) => id === app.tool);
   const text = extra[app.tool] ?? (app.tool !== 'select' ? t?.[3] : '');
@@ -326,7 +326,6 @@ canvas.addEventListener('pointerdown', (e) => {
     case 'ditch':
     case 'boundary':
     case 'area':
-    case 'baste':
       if (e.detail >= 2) return; // double-click handled below
       app.draft.push(snapToHead(q));
       renderToolbar();

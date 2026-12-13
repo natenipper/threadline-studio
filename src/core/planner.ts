@@ -249,6 +249,8 @@ export type JobOp =
 export interface MachineJob {
   id: string;
   passIndex: number;
+  /** A basting line sewn on its own, not part of a pass. */
+  baste?: boolean;
   ops: JobOp[];
   /** Total stitched inches, for progress. */
   stitchLength: number;
@@ -318,4 +320,59 @@ export function formatDuration(sec: number): string {
   const m = Math.round(sec / 60);
   if (m < 60) return `${m} min`;
   return `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+/**
+ * Split lines (borders, motifs, ditch lines…) into rows for row-by-row sewing.
+ * A line stays in its row while it is within `reach` of the row (the head can
+ * sew a little past the row edge), and is cut once, at the last place it
+ * crosses the row line before going further. A wiggly border that crosses the
+ * row line several times therefore has a single clean join between rows, on
+ * the row line itself, instead of many little pieces.
+ */
+export function splitIntoRows(lines: Polyline[], rows: { top: number; height: number }[], reach: number): Polyline[][] {
+  const out: Polyline[][] = rows.map(() => []);
+  if (!rows.length) return out;
+  const n = rows.length;
+  const rowOf = (y: number) => {
+    for (let k = 0; k < n; k++) if (y < rows[k].top + rows[k].height) return k;
+    return n - 1;
+  };
+  const lo = (r: number) => (r === 0 ? -Infinity : rows[r].top - reach);
+  const hi = (r: number) => (r === n - 1 ? Infinity : rows[r].top + rows[r].height + reach);
+  for (const line of lines) {
+    if (line.length < 2) continue;
+    let r = rowOf(line[0].y);
+    let piece: Polyline = [line[0]];
+    for (let i = 1; i < line.length; i++) {
+      const p = line[i];
+      // a point too far down or up for this row: cut and move to the next row, maybe several times
+      while (p.y > hi(r) || p.y < lo(r)) {
+        const down = p.y > hi(r);
+        const edge = down ? rows[r].top + rows[r].height : rows[r].top;
+        const path = [...piece, p];
+        // last crossing of the row line, searching backwards
+        let cut = -1;
+        let at: Vec | null = null;
+        for (let j = path.length - 2; j >= 0; j--) {
+          const a = path[j];
+          const b = path[j + 1];
+          if ((a.y - edge) * (b.y - edge) <= 0 && a.y !== b.y) {
+            const t = (edge - a.y) / (b.y - a.y);
+            at = { x: a.x + (b.x - a.x) * t, y: edge };
+            cut = j;
+            break;
+          }
+        }
+        if (!at) at = { x: p.x, y: edge };
+        const head = cut >= 0 ? [...path.slice(0, cut + 1), at] : [...piece, at];
+        if (head.length >= 2) out[r].push(head);
+        piece = cut >= 0 ? [at, ...path.slice(cut + 1, path.length - 1)] : [at];
+        r += down ? 1 : -1;
+      }
+      piece.push(p);
+    }
+    if (piece.length >= 2) out[r].push(piece);
+  }
+  return out;
 }

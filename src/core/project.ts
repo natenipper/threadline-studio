@@ -1,6 +1,6 @@
 import { Polyline, Vec } from './geometry';
 import { Pattern } from './patterns';
-import { DEFAULT_BASTE, RowsParams } from './rows';
+import { RowsParams } from './rows';
 
 export interface QuiltSpec {
   width: number; // inches, across the frame
@@ -69,9 +69,7 @@ export interface MotifParams {
 
 export interface FreehandParams {
   paths: Polyline[];
-  origin: 'drawn' | 'taught' | 'ditch' | 'imported' | 'baste';
-  /** Own stitch length, e.g. long basting stitches. Sewn first in its pass. */
-  spi?: number;
+  origin: 'drawn' | 'taught' | 'ditch' | 'imported';
 }
 
 /**
@@ -215,7 +213,7 @@ export function defaultElement(type: ElementType, q: QuiltSpec): Element {
           flipAltV: false,
           serpentine: true,
           lastRow: 'clip',
-          baste: { ...DEFAULT_BASTE },
+          evenRows: true,
           marks: [],
         },
       };
